@@ -9,8 +9,10 @@
 # Nothing here is needed to build RustyFT8 locally; a normal `cargo build` on a
 # machine with a Rust toolchain is enough.
 
-# Rust version (stable, nightly, or a specific version like 1.92.0)
-ARG RUST_VERSION=1.92.0
+# Pinned so CI is reproducible: the image is tagged by a hash of this file, so
+# a floating tag would leave CI on a stale toolchain while the tag stayed put.
+# Keep this in step with the toolchain used for development.
+ARG RUST_VERSION=1.100.0
 
 FROM rust:${RUST_VERSION}-trixie AS ci
 
