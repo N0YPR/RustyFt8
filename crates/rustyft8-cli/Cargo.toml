@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 John Rudolf Lewis (N0YPR)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "rustyft8-cli"
+description = "Command-line encoder, decoder and test-signal generator for FT8 and FT4"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rustyft8"
+path = "src/main.rs"
+
+[dependencies]
+rustyft8.workspace = true
+rustyft8-server.workspace = true
+clap.workspace = true
+
+[lints]
+workspace = true
