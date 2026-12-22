@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 John Rudolf Lewis (N0YPR)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "rustyft8-server"
+description = "RustyFT8 back end: QSO automation and (in time) the interface a UI talks to"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Live capture from a sound card. Off by default so the crate builds without system audio
+# libraries (useful in CI and for anything that only replays files).
+default = ["soundcard", "kiwisdr", "openwebrx"]
+soundcard = ["dep:cpal"]
+# A KiwiSDR network receiver as an audio source. No extra dependencies: the client speaks
+# just enough WebSocket itself.
+kiwisdr = []
+# An OpenWebRX+ network receiver as an audio source; also dependency-free.
+openwebrx = []
+
+[dependencies]
+rustyft8.workspace = true
+cpal = { workspace = true, optional = true }
+
+[lints]
+workspace = true

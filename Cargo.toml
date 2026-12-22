@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 John Rudolf Lewis (N0YPR)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[workspace]
+resolver = "2"
+members = ["crates/rustyft8", "crates/rustyft8-cli", "crates/rustyft8-server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+rustyft8 = { path = "crates/rustyft8" }
+rustyft8-server = { path = "crates/rustyft8-server" }
+rustfft = "6"
+libm = "0.2"
+clap = { version = "4", features = ["derive"] }
+hound = "3"
+cpal = "0.18"
+
+# Lints that CI denies (`cargo clippy -- -D warnings`), relaxed where the code
+# deliberately mirrors the WSJT-X Fortran it ports. Index arithmetic, explicit
+# loops and manual swaps are kept in the shape of the original routine so a
+# divergence can be traced against the reference source line by line; rewriting
+# them to idiomatic Rust would make that comparison harder and risks changing
+# results in code that is verified bit-for-bit. These are style lints only - no
+# correctness lint is disabled here.
+[workspace.lints.clippy]
+int_plus_one = "allow"        # `x - 1 >= y` reads as the Fortran bound does
+manual_memcpy = "allow"       # explicit copy loops mirror the original
+manual_swap = "allow"         # LDPC table shuffles follow the reference
+manual_div_ceil = "allow"     # symbol-count arithmetic, written as WSJT-X has it
+manual_is_multiple_of = "allow"
+manual_range_patterns = "allow"
+identity_op = "allow"         # `+ 0` kept to show a term of the original formula
+excessive_precision = "allow" # constants transcribed from the reference at full width
+needless_late_init = "allow"
+let_and_return = "allow"
+redundant_field_names = "allow"
+useless_vec = "allow"
+unnecessary_cast = "allow"
+ptr_arg = "allow"
+question_mark = "allow"
+assign_op_pattern = "allow"
+doc_lazy_continuation = "allow"
+# `as_chunks` is newer than the Rust version this is meant to build on, and
+# `chunks_exact` is clear enough for unpacking fixed-width records.
+chunks_exact_to_as_chunks = "allow"
+
+[profile.release]
+opt-level = 3
+debug = false
+
+# The decoder is DSP-heavy; unoptimised test builds would take minutes.
+[profile.test]
+opt-level = 3

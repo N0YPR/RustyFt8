@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 John Rudolf Lewis (N0YPR)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "rustyft8"
+description = "FT8 and FT4 encoder/decoder library and CLI, compatible with WSJT-X"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rustyft8"
+path = "src/lib.rs"
+
+[dependencies]
+rustfft.workspace = true
+libm.workspace = true
+hound.workspace = true
+
+[lints]
+workspace = true

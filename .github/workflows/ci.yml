@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: 2026 John Rudolf Lewis (N0YPR)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - development
+  pull_request:
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Build the CI image only when it is missing. It is tagged by a hash of the
+  # Dockerfile, so an unchanged Dockerfile reuses the image already in GHCR and
+  # this job is a no-op that finishes in seconds.
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      ci_image: ${{ steps.name.outputs.ci_image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute image name from Dockerfile hash
+        id: name
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          hash=$(sha256sum Dockerfile | cut -c1-12)
+          echo "ci_image=ghcr.io/${owner}/rustyft8-ci:${hash}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push if absent
+        run: |
+          image="${{ steps.name.outputs.ci_image }}"
+          if docker manifest inspect "$image" >/dev/null 2>&1; then
+            echo "✓ $image already exists, skipping build"
+          else
+            echo "Building $image"
+            docker build --target ci -t "$image" .
+            docker push "$image"
+          fi
+
+  build-and-test:
+    runs-on: ubuntu-latest
+    needs: image
+    container:
+      image: ${{ needs.image.outputs.ci_image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      # No `cargo fmt --check` gate: much of this code is laid out to mirror the
+      # WSJT-X routine it ports, and default rustfmt would reflow it. Add one
+      # later with a rustfmt.toml that suits the port, if it is wanted.
+      - name: Clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+
+      - name: Build
+        run: cargo build --release --verbose
+
+      # Includes the WSJT-X comparison fixtures: the real off-air recordings
+      # under crates/rustyft8/tests/data/ are committed, so this is the full
+      # verification suite, not a subset.
+      - name: Test
+        run: cargo test --release --verbose
+
+      # The soundcard feature pulls in cpal/ALSA; prove the crate still builds
+      # without it, for headless targets that have no audio stack at all.
+      - name: Build without default features
+        run: cargo build --release -p rustyft8-server --no-default-features
