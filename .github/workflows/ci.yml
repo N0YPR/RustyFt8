@@ -27,7 +27,7 @@ jobs:
     outputs:
       ci_image: ${{ steps.name.outputs.ci_image }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Compute image name from Dockerfile hash
         id: name
@@ -63,7 +63,7 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Cache cargo registry and build output
         uses: actions/cache@v4
