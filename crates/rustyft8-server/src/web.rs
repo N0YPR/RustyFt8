@@ -22,11 +22,13 @@
 //!
 //!   ```json
 //!   {"type":"state","rx":1500,"tx":1500,"tx_enable":false,"hold_tx":false,"transmitting":false,
-//!    "can_transmit":true,"qso":{"my_call":"N0YPR","progress":"calling",...}}
+//!    "dial":14074000,"dial_control":true,"can_transmit":true,"qso":{"my_call":"N0YPR",...}}
 //!   ```
 //!
 //!   `rx`/`tx` are the audio frequencies in Hz; `tx_enable` is the Enable TX switch; `hold_tx`
-//!   keeps TX where it is when a station is answered (RX still moves onto it);
+//!   keeps TX where it is when a station is answered (RX still moves onto it); `dial` is the
+//!   radio's dial frequency in Hz (null if unknown), kept up to date from rig control, and
+//!   `dial_control` says whether `set_dial` can change it;
 //!   `transmitting` is true from keying to unkeying; `can_transmit` is false when this server
 //!   cannot transmit (no callsign or transmit audio configured), and then `qso` is null.
 //!   `qso` holds own call and grid, `progress` (`calling`, `replying`, `report`,
@@ -69,6 +71,8 @@
 //! * `set_tx_msg`: `{"type":"set_tx_msg","n":3}` - queue Tx1..Tx6 next.
 //! * `set_hold_tx`: `{"type":"set_hold_tx","on":true}` - Hold TX frequency, as WSJT-X's
 //!   "Hold Tx Freq": answering a station moves RX onto it but TX stays put.
+//! * `set_dial`: `{"type":"set_dial","hz":14074000}` - tune the radio (needs rig control); the
+//!   new frequency comes back in `state`, read back from the radio.
 //! * `abort`: forget the current QSO, Enable TX off.
 //! * `get_state`: answered with `state`, to the asking client only.
 //!
@@ -184,6 +188,7 @@ enum ClientMsg {
     CallCq { slot: Option<String> },
     SetTxMsg { n: u8 },
     SetHoldTx { on: bool },
+    SetDial { hz: f64 },
     Abort,
 }
 
@@ -235,11 +240,11 @@ impl Catchup {
         match &self.station {
             Some(s) => tagged("state", serde_json::json!({
                 "rx": s.rx, "tx": s.tx, "tx_enable": s.tx_enable, "hold_tx": s.hold_tx, "transmitting": s.transmitting,
-                "can_transmit": true, "qso": s.qso,
+                "dial": s.dial, "dial_control": s.dial_control, "can_transmit": true, "qso": s.qso,
             })),
             None => tagged("state", serde_json::json!({
                 "rx": self.freqs.rx, "tx": self.freqs.tx, "tx_enable": false, "hold_tx": false, "transmitting": false,
-                "can_transmit": false, "qso": null,
+                "dial": null, "dial_control": false, "can_transmit": false, "qso": null,
             })),
         }
     }
@@ -306,6 +311,9 @@ impl Shared {
                 Ok(())
             }),
             ClientMsg::SetHoldTx { on } => need("set_hold_tx").map(|s| s.set_hold_tx(on)),
+            ClientMsg::SetDial { hz } => {
+                need("set_dial").and_then(|s| s.set_dial(hz).map_err(|e| vec![error_msg("set_dial", &e)]))
+            }
             ClientMsg::Abort => need("abort").map(|s| s.abort()),
         };
         r.err().unwrap_or_default()

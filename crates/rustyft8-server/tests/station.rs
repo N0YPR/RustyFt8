@@ -184,6 +184,63 @@ fn hold_tx_keeps_tx_where_it_is_when_answering() {
     assert_eq!(st.state().tx, 1234, "without hold, TX follows");
 }
 
+/// A radio dial: the test turns the "knob" by writing to it.
+struct MockDial(Arc<Mutex<f64>>, bool);
+impl rustyft8_server::rig::Dial for MockDial {
+    fn dial(&mut self) -> Result<f64, rustyft8_server::rig::RigError> {
+        Ok(*self.0.lock().unwrap())
+    }
+    fn set_dial(&mut self, hz: f64) -> Result<(), rustyft8_server::rig::RigError> {
+        if self.1 {
+            return Err(rustyft8_server::rig::RigError::Rig { code: -9, command: format!("F {hz}") });
+        }
+        *self.0.lock().unwrap() = hz;
+        Ok(())
+    }
+}
+
+#[test]
+fn the_dial_is_reported_followed_and_tuned() {
+    use std::time::{Duration, Instant};
+    let rec = Rec::default();
+    let st = station(&rec);
+    assert_eq!((st.state().dial, st.state().dial_control), (None, false));
+    assert!(st.set_dial(7_074_000.0).unwrap_err().contains("no rig control"));
+
+    let knob = Arc::new(Mutex::new(14_074_000.0));
+    st.attach_dial(Box::new(MockDial(knob.clone(), false)), Duration::from_millis(20));
+    assert_eq!((st.state().dial, st.state().dial_control), (Some(14_074_000), true), "read at once");
+
+    st.set_dial(7_074_000.0).unwrap();
+    assert_eq!(*knob.lock().unwrap(), 7_074_000.0, "the radio was tuned");
+    assert_eq!(st.state().dial, Some(7_074_000), "and the state reads it back");
+
+    // Someone turns the knob: the poll picks it up and reports it.
+    *knob.lock().unwrap() = 10_136_000.0;
+    let t0 = Instant::now();
+    while st.state().dial != Some(10_136_000) {
+        assert!(t0.elapsed() < Duration::from_secs(2), "knob change not picked up");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let reported = rec.events.lock().unwrap().iter().any(|e| matches!(e, StationEvent::State(s) if s.dial == Some(10_136_000)));
+    assert!(reported, "reported to the UI");
+    assert!(st.set_dial(-5.0).is_err());
+}
+
+#[test]
+fn a_dial_the_radio_refuses_is_an_error_and_a_fixed_dial_is_read_only() {
+    let rec = Rec::default();
+    let st = station(&rec);
+    st.attach_dial(Box::new(MockDial(Arc::new(Mutex::new(14_074_000.0)), true)), std::time::Duration::from_secs(60));
+    let err = st.set_dial(7_074_000.0).unwrap_err();
+    assert!(err.contains("command rejected by the radio"), "{err}");
+    assert_eq!(st.state().dial, Some(14_074_000), "unchanged");
+
+    let st2 = station(&rec);
+    st2.set_fixed_dial(7_074_000.0);
+    assert_eq!((st2.state().dial, st2.state().dial_control), (Some(7_074_000), false));
+}
+
 #[test]
 fn a_message_that_would_not_go_out_as_written_is_refused() {
     let rec = Rec::default();
@@ -303,4 +360,11 @@ fn the_websocket_drives_the_station() {
     send(&mut ws, r#"{"type":"set_hold_tx","on":true}"#);
     let r = next(&mut ws);
     assert_eq!((r["type"].as_str(), r["hold_tx"].as_bool()), (Some("state"), Some(true)));
+
+    // No rig control on this station: dial unknown, and set_dial is refused.
+    assert!(r["dial"].is_null() && r["dial_control"] == false);
+    send(&mut ws, r#"{"type":"set_dial","hz":14074000}"#);
+    let r = next(&mut ws);
+    assert_eq!((r["type"].as_str(), r["request"].as_str()), (Some("error"), Some("set_dial")));
+    assert!(r["message"].as_str().unwrap().contains("--rigctld"));
 }

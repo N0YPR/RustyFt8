@@ -123,7 +123,7 @@ Server to client:
 | Message | Frame | Content |
 |---|---|---|
 | `hello` | text | `{"type":"hello","protocol":1}`, sent first |
-| `state` | text | everything about the station in one message: `rx`, `tx` (Hz), `tx_enable`, `hold_tx`, `transmitting`, `can_transmit`, and `qso` (own call/grid, `progress`, `partner`, `calling_cq`, `messages` Tx1..Tx6, `tx_number`, `parity`, `raw`; null when the server cannot transmit). On connect, on any change, and in reply to `get_state` |
+| `state` | text | everything about the station in one message: `rx`, `tx` (Hz), `tx_enable`, `hold_tx`, `transmitting`, `dial` (the radio's frequency in Hz, or null) and `dial_control` (whether `set_dial` works), `can_transmit`, and `qso` (own call/grid, `progress`, `partner`, `calling_cq`, `messages` Tx1..Tx6, `tx_number`, `parity`, `raw`; null when the server cannot transmit). On connect, on any change, and in reply to `get_state` |
 | `tx` | text | a transmission's progress: `event` = `keyed`, `started` (with `late`), `finished`, `halted` or `failed` (with `error`); `slot`, `msg`, `freq` |
 | `logged` | text | a completed QSO: `call`, `grid`, `rpt_sent`, `rpt_rcvd`, `freq`, `my_grid`, `start`, `end` |
 | `error` | text | to the client whose request failed: `{"type":"error","request":"transmit","message":"..."}` |
@@ -141,6 +141,7 @@ Client to server:
 | `{"type":"answer","slot":…,"snr":-12,"dt":0.3,"freq":1234,"msg":"CQ K1ABC FN42"}` | answer a decode: the QSO engine takes over, Enable TX on |
 | `{"type":"call_cq","slot":"next"}` | call CQ, Enable TX on |
 | `{"type":"set_tx_msg","n":3}` | queue Tx1..Tx6 next |
+| `{"type":"set_dial","hz":14074000}` | tune the radio through rig control; the value read back arrives in `state`. With rigctld the dial is also polled every second, so turning the knob shows up |
 | `{"type":"set_hold_tx","on":true}` | Hold TX frequency (WSJT-X's "Hold Tx Freq"): answering a station moves RX onto it but TX stays put |
 | `{"type":"abort"}` | forget the current QSO, Enable TX off |
 | `{"type":"get_state"}` | answered with `state`, to this client only |

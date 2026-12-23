@@ -20,6 +20,7 @@
 //! lets the current transmission finish; [`halt`](Station::halt) cuts it short and unkeys.
 
 use crate::qso::{Progress, QsoConfig, QsoEngine, QsoEvent, QsoRecord, Rx};
+use crate::rig::Dial;
 use crate::tx::{ft8_waveform, TxEvent, TxRequest, TxRunner, TxSource};
 use rustyft8::{Decoder, Params};
 use std::sync::{Arc, Mutex, Weak};
@@ -103,6 +104,11 @@ pub struct StationState {
     pub hold_tx: bool,
     /// Keyed now (from keying PTT until it is released).
     pub transmitting: bool,
+    /// The radio's dial frequency, Hz: read from rig control (and kept up to date when the
+    /// knob is turned), or the frequency a network receiver was started on; `None` if unknown.
+    pub dial: Option<u64>,
+    /// The dial can be changed from here ([`Station::set_dial`]): rig control is attached.
+    pub dial_control: bool,
     pub qso: QsoState,
 }
 
@@ -129,6 +135,9 @@ struct Inner {
     /// The transmission keyed now, if any: (slot, message, freq).
     current: Option<(f64, String, f32)>,
     runner: Option<Arc<TxRunner>>,
+    dial: Option<u64>,
+    /// Rig control for the dial, if any. Its own lock: rig I/O never holds up the station.
+    dial_ctl: Option<Arc<Mutex<Box<dyn Dial>>>>,
     /// The state last reported, to report only changes.
     last: Option<StationState>,
 }
@@ -163,6 +172,8 @@ impl Station {
                 raw: None,
                 current: None,
                 runner: None,
+                dial: None,
+                dial_ctl: None,
                 last: None,
             })),
             emit: Arc::new(emit),
@@ -191,6 +202,55 @@ impl Station {
                 }
             })
             .expect("spawn station thread");
+    }
+
+    /// Report a dial frequency that cannot be changed from here (a network receiver's).
+    pub fn set_fixed_dial(&self, hz: f64) {
+        self.with(|i| i.dial = Some(hz.round().max(0.0) as u64));
+    }
+
+    /// Hand over rig control for the dial. It is read now and every `poll` after that, so
+    /// turning the radio's knob shows up, and [`set_dial`](Self::set_dial) tunes through it.
+    /// Give it a connection of its own, not the one keying PTT, so a slow read can never
+    /// delay keying.
+    pub fn attach_dial(&self, dial: Box<dyn Dial>, poll: Duration) {
+        let ctl = Arc::new(Mutex::new(dial));
+        self.with(|i| i.dial_ctl = Some(ctl.clone()));
+        self.read_dial(&ctl);
+        let weak: Weak<Mutex<Inner>> = Arc::downgrade(&self.inner);
+        let (emit, clock) = (self.emit.clone(), self.clock.clone());
+        std::thread::Builder::new()
+            .name("station-dial".into())
+            .spawn(move || loop {
+                std::thread::sleep(poll);
+                let Some(inner) = weak.upgrade() else { return };
+                Station { inner, emit: emit.clone(), clock: clock.clone() }.read_dial(&ctl);
+            })
+            .expect("spawn dial thread");
+    }
+
+    /// Tune the radio's dial, Hz, and report what it reads back. Needs rig control.
+    pub fn set_dial(&self, hz: f64) -> Result<(), String> {
+        if !hz.is_finite() || hz <= 0.0 {
+            return Err(format!("{hz} Hz is not a dial frequency"));
+        }
+        let ctl = self.inner.lock().unwrap().dial_ctl.clone().ok_or("no rig control: start the server with --rigctld to change the dial")?;
+        ctl.lock().unwrap().set_dial(hz).map_err(|e| e.to_string())?;
+        let before = self.state();
+        self.read_dial(&ctl);
+        // Answer even when nothing changed, so the UI that asked hears back.
+        let after = self.state();
+        if after == before {
+            (self.emit)(StationEvent::State(after));
+        }
+        Ok(())
+    }
+
+    fn read_dial(&self, ctl: &Mutex<Box<dyn Dial>>) {
+        // Read without holding the station, then record. A failed read keeps the last value.
+        if let Ok(hz) = ctl.lock().unwrap().dial() {
+            self.with(|i| i.dial = Some(hz.round().max(0.0) as u64));
+        }
     }
 
     /// The [`TxSource`] for this station's [`TxScheduler`](crate::tx::TxScheduler).
@@ -488,6 +548,8 @@ fn station_state(i: &Inner) -> StationState {
         tx_enable: i.enabled,
         hold_tx: i.engine.config().hold_tx_freq,
         transmitting: i.current.is_some(),
+        dial: i.dial,
+        dial_control: i.dial_ctl.is_some(),
         qso: qso_state(i),
     }
 }

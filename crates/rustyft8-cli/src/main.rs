@@ -555,7 +555,9 @@ fn stopping() -> bool {
 
 /// Build the station that the web UI's transmit commands drive, and the scheduler and runner
 /// that transmit for it.
-fn start_station(t: TxOpts, server: &rustyft8_server::web::WebServer) -> rustyft8_server::station::Station {
+/// `fixed_dial` is the frequency a network receiver was tuned to (Hz), reported read-only
+/// when there is no rig control.
+fn start_station(t: TxOpts, server: &rustyft8_server::web::WebServer, fixed_dial: Option<f64>) -> rustyft8_server::station::Station {
     use rustyft8_server::audio::{soundcard::SoundCardSink, AudioSink, WavSink};
     use rustyft8_server::qso::QsoConfig;
     use rustyft8_server::rig::PttMode;
@@ -589,6 +591,16 @@ fn start_station(t: TxOpts, server: &rustyft8_server::web::WebServer) -> rustyft
     let cfg = QsoConfig { my_call: t.call.clone(), my_grid: t.grid.to_uppercase(), hold_tx_freq: t.hold_tx, ..QsoConfig::default() };
     let w = server.clone();
     let station = Station::new(cfg, move |ev| w.station_event(&ev), system_time).unwrap_or_else(|e| die(e));
+    // The dial: through its own rigctld connection (PTT keeps the other), polled so the
+    // radio's knob shows up; else a network receiver's frequency, read-only.
+    match &t.rigctld {
+        Some(addr) => station.attach_dial(Box::new(open_rigctld(addr)), std::time::Duration::from_secs(1)),
+        None => {
+            if let Some(hz) = fixed_dial {
+                station.set_fixed_dial(hz);
+            }
+        }
+    }
     server.attach_station(station.clone());
     let sched = TxScheduler::new(TxConfig { level: t.level, ..TxConfig::default() }, station.source(), sink, ptt);
     station.attach_runner(TxRunner::spawn(sched, system_time));
@@ -792,7 +804,10 @@ fn listen(
             eprintln!("transmitting is FT8 only for now");
             std::process::exit(2);
         }
-        (Some(t), Some(w)) => Some(start_station(t, &w.server)),
+        (Some(t), Some(w)) => {
+            let fixed_dial = matches!(source, "openwebrx" | "kiwisdr").then_some(freq * 1000.0);
+            Some(start_station(t, &w.server, fixed_dial))
+        }
     };
     eprintln!("{:>4} {:>5} {:>5}    message", "SNR", "DT", "Hz");
 
