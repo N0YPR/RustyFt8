@@ -123,9 +123,7 @@ Server to client:
 | Message | Frame | Content |
 |---|---|---|
 | `hello` | text | `{"type":"hello","protocol":1}`, sent first |
-| `freqs` | text | `{"type":"freqs","rx":1500,"tx":1500}`: the RX/TX audio frequencies, on connect and every change |
-| `tx_enable` | text | `{"type":"tx_enable","on":false,"available":true}`: the Enable TX switch; `available` is false when the server cannot transmit. On connect, every change, and in reply to `get_state` |
-| `qso` | text | the QSO state: own call/grid, `progress`, `partner`, `calling_cq`, `messages` (Tx1..Tx6), `tx_number`, `parity`, `raw` (a queued raw message). On connect and every change |
+| `state` | text | everything about the station in one message: `rx`, `tx` (Hz), `tx_enable`, `transmitting`, `can_transmit`, and `qso` (own call/grid, `progress`, `partner`, `calling_cq`, `messages` Tx1..Tx6, `tx_number`, `parity`, `raw`; null when the server cannot transmit). On connect, on any change, and in reply to `get_state` |
 | `tx` | text | a transmission's progress: `event` = `keyed`, `started` (with `late`), `finished`, `halted` or `failed` (with `error`); `slot`, `msg`, `freq` |
 | `logged` | text | a completed QSO: `call`, `grid`, `rpt_sent`, `rpt_rcvd`, `freq`, `my_grid`, `start`, `end` |
 | `error` | text | to the client whose request failed: `{"type":"error","request":"transmit","message":"..."}` |
@@ -136,7 +134,7 @@ Client to server:
 
 | Message | Does |
 |---|---|
-| `{"type":"set_freq","rx":1234}` (or `tx`, or both) | moves RX/TX for everyone; RX steers the decoder as in WSJT-X |
+| `{"type":"set_freq","rx":1234}` (or `tx`, or both) | moves RX/TX for everyone (answered by `state`); RX steers the decoder as in WSJT-X |
 | `{"type":"enable_tx","on":true}` | the Enable TX switch; off lets a transmission in progress finish |
 | `{"type":"halt"}` | stop now: cut the audio, unkey, Enable TX off, drop any queued raw message |
 | `{"type":"transmit","msg":"CQ N0YPR DN70","freq":1500,"slot":"even","repeat":false}` | a raw message; `freq` defaults to TX, `slot` (`even`/`odd`/`next`) to `next`. Goes out once Enable TX is on; stops the QSO engine transmitting. Refused with `error` if it would not go out as written |
@@ -144,7 +142,7 @@ Client to server:
 | `{"type":"call_cq","slot":"next"}` | call CQ, Enable TX on |
 | `{"type":"set_tx_msg","n":3}` | queue Tx1..Tx6 next |
 | `{"type":"abort"}` | forget the current QSO, Enable TX off |
-| `{"type":"get_state"}` | answered with `freqs`, `tx_enable` and `qso`, to this client only |
+| `{"type":"get_state"}` | answered with `state`, to this client only |
 
 The raw command and the QSO engine never drive the radio together: queuing a raw message stops
 the engine transmitting, and `answer`/`call_cq` drop a queued raw message. Nothing transmits

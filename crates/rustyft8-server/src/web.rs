@@ -17,9 +17,21 @@
 //! Server to client:
 //!
 //! * `hello` (text), sent first: `{"type":"hello","protocol":1}`.
-//! * `freqs` (text), the RX and TX audio frequencies in Hz: `{"type":"freqs","rx":1500,"tx":1500}`.
-//!   Sent after `hello` and to every client whenever either changes, whoever changed it, so
-//!   every phone and the decoder agree.
+//! * `state` (text): everything about the station, in one message, sent after `hello`, to every
+//!   client whenever any of it changes (whoever changed it), and in reply to `get_state`:
+//!
+//!   ```json
+//!   {"type":"state","rx":1500,"tx":1500,"tx_enable":false,"transmitting":false,
+//!    "can_transmit":true,"qso":{"my_call":"N0YPR","progress":"calling",...}}
+//!   ```
+//!
+//!   `rx`/`tx` are the audio frequencies in Hz; `tx_enable` is the Enable TX switch;
+//!   `transmitting` is true from keying to unkeying; `can_transmit` is false when this server
+//!   cannot transmit (no callsign or transmit audio configured), and then `qso` is null.
+//!   `qso` holds own call and grid, `progress` (`calling`, `replying`, `report`,
+//!   `roger_report`, `rogers`, `signoff`), `partner`, `calling_cq`, `messages` (Tx1..Tx6),
+//!   `tx_number` (the one queued), `parity` (`even`/`odd`) and `raw` (a queued raw message,
+//!   else null); see [`QsoState`].
 //! * waterfall row (binary, type 1), one per row; layout in [`WaterfallRow::encode`].
 //! * `decodes` (text), one per decoder pass that found something new:
 //!
@@ -32,13 +44,6 @@
 //!   the slot), `final` (~14.4 s; only decodes not already sent) or `rescue`. `freq` is tone 0
 //!   in Hz, and `ap` is the a-priori type, 0 for a plain decode (9 marks a rescue decode).
 //!
-//! * `tx_enable` (text): `{"type":"tx_enable","on":false,"available":true}`: the Enable TX
-//!   switch. `available` is false when this server cannot transmit (no callsign or transmit
-//!   audio configured). Sent after `hello`, on every change, and in reply to `get_state`.
-//! * `qso` (text): the QSO state - own call and grid, `progress` (`calling`, `replying`,
-//!   `report`, `roger_report`, `rogers`, `signoff`), `partner`, `calling_cq`, `messages`
-//!   (Tx1..Tx6), `tx_number` (the one queued), `parity` (`even`/`odd`) and `raw` (a queued raw
-//!   message, else null). Sent after `hello` and whenever it changes. See [`QsoState`].
 //! * `tx` (text): a transmission's progress, `event` being `keyed`, `started`, `finished`,
 //!   `halted` or `failed`, with `slot`, `msg`, `freq`, and `late` (s) or `error`.
 //! * `logged` (text): a completed QSO: `call`, `grid`, `rpt_sent`, `rpt_rcvd`, `freq`,
@@ -48,7 +53,7 @@
 //! Client to server:
 //!
 //! * `set_freq`: `{"type":"set_freq","rx":1234}`, `{"type":"set_freq","tx":1234}` or both.
-//!   Values are rounded to whole Hz and clamped to 0..=5000. Answered by `freqs`.
+//!   Values are rounded to whole Hz and clamped to 0..=5000. Answered by `state`.
 //! * `enable_tx`: `{"type":"enable_tx","on":true}` - the Enable TX switch. Off lets a
 //!   transmission in progress finish.
 //! * `halt`: stop now - cut the audio, unkey, Enable TX off, drop any queued raw message.
@@ -62,7 +67,7 @@
 //! * `call_cq`: `{"type":"call_cq","slot":"next"}` - call CQ (Enable TX on).
 //! * `set_tx_msg`: `{"type":"set_tx_msg","n":3}` - queue Tx1..Tx6 next.
 //! * `abort`: forget the current QSO, Enable TX off.
-//! * `get_state`: answered with `freqs`, `tx_enable` and `qso`, to the asking client only.
+//! * `get_state`: answered with `state`, to the asking client only.
 //!
 //! Without a [`Station`] attached only `set_freq` and the queries work; the transmit commands
 //! are answered with `error`. Anything else from the client is ignored, so an older server
@@ -75,7 +80,9 @@
 //! A client should therefore ignore a decode it already has (same slot, frequency and text).
 
 use crate::qso::Rx;
-use crate::station::{QsoState, RawTx, SlotChoice, Station, StationEvent};
+use crate::station::{RawTx, SlotChoice, Station, StationEvent, StationState};
+#[cfg(doc)]
+use crate::station::QsoState;
 use crate::waterfall::WaterfallRow;
 use axum::{
     body::Bytes,
@@ -194,9 +201,6 @@ fn tagged(kind: &str, value: impl Serialize) -> Utf8Bytes {
     Utf8Bytes::from(v.to_string())
 }
 
-fn tx_enable_msg(on: bool, available: bool) -> Utf8Bytes {
-    Utf8Bytes::from(format!(r#"{{"type":"tx_enable","on":{on},"available":{available}}}"#))
-}
 
 fn error_msg(request: &str, message: &str) -> Utf8Bytes {
     tagged("error", serde_json::json!({ "request": request, "message": message }))
@@ -215,10 +219,26 @@ struct Shared {
 struct Catchup {
     /// Recent `decodes` messages with their slot times, oldest first.
     history: VecDeque<(f64, Utf8Bytes)>,
+    /// The frequencies (kept here without a station; mirrored from it with one).
     freqs: Freqs,
-    tx_enable: bool,
-    /// The last `qso` message, once a station is attached.
-    qso: Option<Utf8Bytes>,
+    /// The station's last reported state, once one is attached.
+    station: Option<StationState>,
+}
+
+impl Catchup {
+    /// The `state` message.
+    fn state_msg(&self) -> Utf8Bytes {
+        match &self.station {
+            Some(s) => tagged("state", serde_json::json!({
+                "rx": s.rx, "tx": s.tx, "tx_enable": s.tx_enable, "transmitting": s.transmitting,
+                "can_transmit": true, "qso": s.qso,
+            })),
+            None => tagged("state", serde_json::json!({
+                "rx": self.freqs.rx, "tx": self.freqs.tx, "tx_enable": false, "transmitting": false,
+                "can_transmit": false, "qso": null,
+            })),
+        }
+    }
 }
 
 impl Shared {
@@ -233,12 +253,6 @@ impl Shared {
         let _ = self.tx.send(Message::Text(msg));
     }
 
-    /// The messages that describe the station's current state, for a new client or `get_state`.
-    fn state_messages(&self, st: &Catchup) -> Vec<Utf8Bytes> {
-        let mut v = vec![freqs_msg(st.freqs), tx_enable_msg(st.tx_enable, self.station.lock().unwrap().is_some())];
-        v.extend(st.qso.clone());
-        v
-    }
 
     /// Carry out a client's request; returns what to send back to that client alone.
     fn handle(&self, msg: ClientMsg) -> Vec<Utf8Bytes> {
@@ -258,10 +272,7 @@ impl Shared {
                 }
                 Ok(())
             }
-            ClientMsg::GetState => {
-                let st = self.state.lock().unwrap();
-                return self.state_messages(&st);
-            }
+            ClientMsg::GetState => return vec![self.state.lock().unwrap().state_msg()],
             ClientMsg::EnableTx { on } => need("enable_tx").map(|s| s.enable_tx(on)),
             ClientMsg::Halt => {
                 // Halt is honoured whatever else is going on; with no station there is nothing to stop.
@@ -296,9 +307,6 @@ impl Shared {
     }
 }
 
-fn freqs_msg(f: Freqs) -> Utf8Bytes {
-    Utf8Bytes::from(format!(r#"{{"type":"freqs","rx":{},"tx":{}}}"#, f.rx, f.tx))
-}
 
 impl Shared {
     /// Apply a change to the frequencies and tell every client. Returns the new values.
@@ -313,7 +321,7 @@ impl Shared {
             f.tx = clamp(v);
         }
         st.freqs = f;
-        let _ = self.tx.send(Message::Text(freqs_msg(f)));
+        let _ = self.tx.send(Message::Text(st.state_msg()));
         f
     }
 }
@@ -335,7 +343,7 @@ impl WebServer {
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let (tx, _) = broadcast::channel(QUEUE_LEN);
-        let state = Catchup { history: VecDeque::new(), freqs: Freqs::default(), tx_enable: false, qso: None };
+        let state = Catchup { history: VecDeque::new(), freqs: Freqs::default(), station: None };
         let shared = Arc::new(Shared { tx, state: Mutex::new(state), station: Mutex::new(None) });
 
         let app = Router::new()
@@ -419,36 +427,25 @@ impl WebServer {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn attach_station(&self, station: Station) {
-        let (rx, tx) = station.freqs();
-        let (on, qso) = (station.tx_enabled(), station.qso_state());
+        let state = station.state();
         *self.shared.station.lock().unwrap() = Some(station);
-        self.station_event(&StationEvent::Freqs { rx, tx });
-        self.station_event(&StationEvent::TxEnable { on });
-        self.station_event(&StationEvent::Qso(qso));
+        self.station_event(&StationEvent::State(state));
     }
 
     /// Tell every client about something the station did (its event callback).
     pub fn station_event(&self, ev: &StationEvent) {
         let sh = &self.shared;
         match ev {
-            StationEvent::Freqs { rx, tx } => {
-                let f = Freqs { rx: *rx, tx: *tx };
-                sh.broadcast(freqs_msg(f), |c, _| c.freqs = f);
+            StationEvent::State(s) => {
+                let mut c = sh.state.lock().unwrap();
+                c.freqs = Freqs { rx: s.rx, tx: s.tx };
+                c.station = Some(s.clone());
+                let _ = sh.tx.send(Message::Text(c.state_msg()));
             }
-            StationEvent::TxEnable { on } => {
-                let available = sh.station.lock().unwrap().is_some();
-                sh.broadcast(tx_enable_msg(*on, available), |c, _| c.tx_enable = *on);
-            }
-            StationEvent::Qso(q) => sh.broadcast(tagged("qso", q), |c, m| c.qso = Some(m.clone())),
             StationEvent::Tx(t) => sh.broadcast(tagged("tx", t), |_, _| {}),
             StationEvent::Logged(r) => sh.broadcast(tagged("logged", r), |_, _| {}),
         }
     }
-}
-
-/// The JSON a `qso` message carries (for tests and other front ends).
-pub fn qso_json(q: &QsoState) -> String {
-    tagged("qso", q).to_string()
 }
 
 /// Whether this binary carries the built UI.
@@ -492,11 +489,11 @@ async fn upgrade(ws: WebSocketUpgrade, State(shared): State<Arc<Shared>>) -> imp
     ws.on_upgrade(move |socket| client(socket, shared))
 }
 
-/// Subscribe and take what a client needs to catch up (the frequencies, then the decode
-/// history) in one step, so nothing is missed or doubled.
+/// Subscribe and take what a client needs to catch up (the state, then the decode history)
+/// in one step, so nothing is missed or doubled.
 fn subscribe(shared: &Shared) -> (broadcast::Receiver<Message>, Vec<Utf8Bytes>) {
     let st = shared.state.lock().unwrap();
-    let mut backlog = shared.state_messages(&st);
+    let mut backlog = vec![st.state_msg()];
     backlog.extend(st.history.iter().map(|(_, m)| m.clone()));
     (shared.tx.subscribe(), backlog)
 }

@@ -70,8 +70,12 @@ fn sent_slots(rec: &Rec) -> Vec<f64> {
     rec.played.lock().unwrap().iter().map(|(t, _)| ((t - EVEN) / 15.0).floor() * 15.0).collect()
 }
 
+/// How Enable TX went, from the state reports (repeats collapsed).
 fn enables(rec: &Rec) -> Vec<bool> {
-    rec.events.lock().unwrap().iter().filter_map(|e| match e { StationEvent::TxEnable { on } => Some(*on), _ => None }).collect()
+    let mut v: Vec<bool> =
+        rec.events.lock().unwrap().iter().filter_map(|e| match e { StationEvent::State(s) => Some(s.tx_enable), _ => None }).collect();
+    v.dedup();
+    v
 }
 
 fn raw(msg: &str, slots: SlotChoice, repeat: bool) -> RawTx {
@@ -100,7 +104,7 @@ fn nothing_goes_out_until_enabled_and_a_one_shot_goes_once() {
     run(&mut s, &rec, 14.0, 60.0);
     assert_eq!(sent_slots(&rec), vec![15.0], "once, in the next slot");
     assert!(!st.tx_enabled(), "a one-shot turns Enable TX off when sent");
-    assert_eq!(enables(&rec), vec![true, false]);
+    assert_eq!(enables(&rec), vec![false, true, false]);
     assert_eq!(*rec.ptt.lock().unwrap(), vec![true, false]);
 }
 
@@ -155,7 +159,7 @@ fn answering_a_cq_queues_tx1_in_the_other_slots() {
     run(&mut s, &rec, 14.5, 29.0);
     assert_eq!(sent_slots(&rec), vec![15.0]);
     // The engine moved TX onto the partner, as WSJT-X does unless TX is held.
-    let freqs = rec.events.lock().unwrap().iter().filter_map(|e| match e { StationEvent::Freqs { tx, .. } => Some(*tx), _ => None }).next_back();
+    let freqs = rec.events.lock().unwrap().iter().filter_map(|e| match e { StationEvent::State(s) => Some(s.tx), _ => None }).next_back();
     assert_eq!(freqs, Some(1234));
 }
 
@@ -201,6 +205,11 @@ fn halt_cuts_the_transmission_and_unkeys_at_once() {
     assert!(!st.transmitting() && !st.tx_enabled());
     assert_eq!(rec.ptt.lock().unwrap().last(), Some(&false), "unkeyed");
     assert_eq!(st.qso_state().raw, None, "the repeating message is dropped");
+    // The state reported `transmitting` going on with keying and off with the halt.
+    let mut tx: Vec<bool> =
+        rec.events.lock().unwrap().iter().filter_map(|e| match e { StationEvent::State(s) => Some(s.transmitting), _ => None }).collect();
+    tx.dedup();
+    assert_eq!(tx, vec![false, true, false]);
 }
 
 #[test]
@@ -222,9 +231,10 @@ fn the_websocket_drives_the_station() {
         Message::Text(t) => serde_json::from_str::<serde_json::Value>(t.as_str()).unwrap(),
         m => panic!("{m:?}"),
     };
-    // Connect: hello, freqs, tx_enable (available: a station is attached), qso.
-    let types: Vec<_> = (0..4).map(|_| read()["type"].as_str().unwrap().to_string()).collect();
-    assert_eq!(types, ["hello", "freqs", "tx_enable", "qso"]);
+    // Connect: hello, then the whole state (can_transmit: a station is attached).
+    assert_eq!(read()["type"], "hello");
+    let s = read();
+    assert_eq!((s["type"].as_str(), s["can_transmit"].as_bool()), (Some("state"), Some(true)));
     drop(read);
 
     let send = |ws: &mut tungstenite::WebSocket<_>, j: &str| ws.send(Message::text(j)).unwrap();
@@ -233,12 +243,12 @@ fn the_websocket_drives_the_station() {
         m => panic!("{m:?}"),
     };
 
-    // get_state answers this client alone with freqs, tx_enable and qso.
+    // get_state answers this client alone, with everything in one message.
     send(&mut ws, r#"{"type":"get_state"}"#);
-    let (f, e, q) = (next(&mut ws), next(&mut ws), next(&mut ws));
-    assert_eq!((f["type"].as_str(), f["tx"].as_u64()), (Some("freqs"), Some(1500)));
-    assert_eq!((e["type"].as_str(), e["on"].as_bool(), e["available"].as_bool()), (Some("tx_enable"), Some(false), Some(true)));
-    assert_eq!((q["type"].as_str(), q["my_call"].as_str()), (Some("qso"), Some("N0YPR")));
+    let s = next(&mut ws);
+    assert_eq!((s["type"].as_str(), s["tx"].as_u64(), s["tx_enable"].as_bool()), (Some("state"), Some(1500), Some(false)));
+    assert_eq!((s["transmitting"].as_bool(), s["can_transmit"].as_bool()), (Some(false), Some(true)));
+    assert_eq!(s["qso"]["my_call"], "N0YPR");
 
     send(&mut ws, r#"{"type":"transmit","msg":"THIS IS FAR TOO LONG FOR FT8"}"#);
     let r = next(&mut ws);
@@ -246,32 +256,23 @@ fn the_websocket_drives_the_station() {
 
     send(&mut ws, r#"{"type":"transmit","msg":"CQ N0YPR DN70","slot":"odd","repeat":true}"#);
     let r = next(&mut ws);
-    assert_eq!((r["type"].as_str(), r["raw"].as_str()), (Some("qso"), Some("CQ N0YPR DN70")));
+    assert_eq!((r["type"].as_str(), r["qso"]["raw"].as_str()), (Some("state"), Some("CQ N0YPR DN70")));
 
     send(&mut ws, r#"{"type":"enable_tx","on":true}"#);
     let r = next(&mut ws);
-    assert_eq!((r["type"].as_str(), r["on"].as_bool()), (Some("tx_enable"), Some(true)));
+    assert_eq!((r["type"].as_str(), r["tx_enable"].as_bool()), (Some("state"), Some(true)));
     assert!(st.tx_enabled());
 
     send(&mut ws, r#"{"type":"halt"}"#);
-    let mut got = Vec::new();
-    for _ in 0..2 {
-        got.push(next(&mut ws)["type"].as_str().unwrap().to_string());
-    }
-    got.sort();
-    assert_eq!(got, ["qso", "tx_enable"], "halt turns Enable TX off and drops the raw message");
+    let r = next(&mut ws);
+    assert_eq!(r["type"], "state", "one state message for the whole change");
+    assert_eq!((r["tx_enable"].as_bool(), r["qso"]["raw"].is_null()), (Some(false), true), "Enable TX off, raw message dropped");
     assert!(!st.tx_enabled() && st.qso_state().raw.is_none());
 
     send(&mut ws, r#"{"type":"answer","slot":1766448030,"snr":-5,"dt":0.1,"freq":1234,"msg":"CQ K1ABC FN42"}"#);
-    let mut qso = None;
-    for _ in 0..4 {
-        let m = next(&mut ws);
-        if m["type"] == "qso" {
-            qso = Some(m);
-            break;
-        }
-    }
-    let q = qso.expect("qso state after answering");
+    let r = next(&mut ws);
+    assert_eq!((r["type"].as_str(), r["tx_enable"].as_bool(), r["tx"].as_u64()), (Some("state"), Some(true), Some(1234)));
+    let q = &r["qso"];
     assert_eq!((q["partner"].as_str(), q["tx_number"].as_u64()), (Some("K1ABC"), Some(1)));
     assert_eq!(q["messages"][0], "K1ABC N0YPR DN70");
 

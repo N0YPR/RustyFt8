@@ -88,15 +88,27 @@ pub struct TxStatus {
     pub error: Option<String>,
 }
 
+/// Everything about the station a UI shows, in one piece.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "web", derive(serde::Serialize))]
+pub struct StationState {
+    /// RX audio frequency, Hz.
+    pub rx: u32,
+    /// TX audio frequency, Hz.
+    pub tx: u32,
+    /// The Enable TX switch.
+    pub tx_enable: bool,
+    /// Keyed now (from keying PTT until it is released).
+    pub transmitting: bool,
+    pub qso: QsoState,
+}
+
 /// What a station tells its UI.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StationEvent {
-    /// RX/TX audio frequencies changed (by a UI, or by the engine moving TX).
-    Freqs { rx: u32, tx: u32 },
-    /// Enable TX was switched.
-    TxEnable { on: bool },
-    /// The QSO state changed.
-    Qso(QsoState),
+    /// Something in the station's state changed: the frequencies (set by a UI, or the engine
+    /// moving TX), Enable TX, transmitting, or the QSO.
+    State(StationState),
     /// A transmission keyed, started, finished, was halted or failed.
     Tx(TxStatus),
     /// A QSO was completed and should be logged.
@@ -114,7 +126,8 @@ struct Inner {
     /// The transmission keyed now, if any: (slot, message, freq).
     current: Option<(f64, String, f32)>,
     runner: Option<Arc<TxRunner>>,
-    last_qso: Option<QsoState>,
+    /// The state last reported, to report only changes.
+    last: Option<StationState>,
 }
 
 /// The operator's station. Cheap to clone; all clones are the same station.
@@ -147,7 +160,7 @@ impl Station {
                 raw: None,
                 current: None,
                 runner: None,
-                last_qso: None,
+                last: None,
             })),
             emit: Arc::new(emit),
             clock: Arc::new(clock),
@@ -202,6 +215,11 @@ impl Station {
         qso_state(&self.inner.lock().unwrap())
     }
 
+    /// The whole state, as [`StationEvent::State`] reports it.
+    pub fn state(&self) -> StationState {
+        station_state(&self.inner.lock().unwrap())
+    }
+
     // ---- commands ------------------------------------------------------------------------
 
     /// Switch Enable TX. Off lets a transmission in progress finish; see [`halt`](Self::halt).
@@ -234,7 +252,7 @@ impl Station {
     /// Set the RX and/or TX audio frequency, Hz (rounded, limited to 0..=5000).
     pub fn set_freqs(&self, rx: Option<f64>, tx: Option<f64>) {
         let clamp = |v: f64| v.round().clamp(0.0, 5000.0) as u32;
-        let before = self.freqs();
+        let before = self.state();
         self.with(|i| {
             if let Some(v) = rx.filter(|v| v.is_finite()) {
                 i.freqs.0 = clamp(v);
@@ -246,9 +264,9 @@ impl Station {
             }
         });
         // Answer even when nothing changed, so the UI that asked hears back.
-        let after = self.freqs();
+        let after = self.state();
         if after == before {
-            (self.emit)(StationEvent::Freqs { rx: after.0, tx: after.1 });
+            (self.emit)(StationEvent::State(after));
         }
     }
 
@@ -330,14 +348,13 @@ impl Station {
 
     // ---- internals -----------------------------------------------------------------------
 
-    /// Run `f` on the state, then report whatever it changed: Enable TX, frequencies, QSO
-    /// state, and any engine events `f` returns (a `Vec<QsoEvent>`, or anything else).
+    /// Run `f` on the state, then report what it changed: the state if any of it did, and any
+    /// QSOs logged by the engine events `f` returns (a `Vec<QsoEvent>`, or anything else).
     fn with<R: EngineEvents>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
         let mut out = Vec::new();
         let r;
         {
             let mut i = self.inner.lock().unwrap();
-            let before = (i.enabled, i.freqs);
             r = f(&mut i);
             for e in r.events() {
                 if let QsoEvent::Logged(rec) = e {
@@ -349,16 +366,8 @@ impl Station {
             if etx != i.freqs.1 && i.raw.is_none() {
                 i.freqs.1 = etx;
             }
-            if i.enabled != before.0 {
-                out.push(StationEvent::TxEnable { on: i.enabled });
-            }
-            if i.freqs != before.1 {
-                out.push(StationEvent::Freqs { rx: i.freqs.0, tx: i.freqs.1 });
-            }
-            let q = qso_state(&i);
-            if i.last_qso.as_ref() != Some(&q) {
-                i.last_qso = Some(q.clone());
-                out.push(StationEvent::Qso(q));
+            if let Some(st) = changed(&mut i) {
+                out.push(StationEvent::State(st));
             }
         }
         for e in out {
@@ -402,14 +411,14 @@ impl Station {
     }
 
     fn on_tx_event(&self, ev: TxEvent) {
-        let status = {
+        let (status, state) = {
             let mut i = self.inner.lock().unwrap();
             let cur = i.current.clone();
             let (msg, freq) = match &cur {
                 Some((_, m, f)) => (Some(m.clone()), Some(*f)),
                 None => (None, None),
             };
-            match ev {
+            let status = match ev {
                 TxEvent::Keyed { slot_start, message, freq } => {
                     i.current = Some((slot_start, message.clone(), freq));
                     TxStatus { event: "keyed", slot: slot_start, message: Some(message), freq: Some(freq), late: None, error: None }
@@ -429,9 +438,13 @@ impl Station {
                     i.current = None;
                     TxStatus { event: "failed", slot: slot_start, message: msg, freq, late: None, error: Some(error) }
                 }
-            }
+            };
+            (status, changed(&mut i)) // `transmitting` may have changed
         };
         (self.emit)(StationEvent::Tx(status));
+        if let Some(st) = state {
+            (self.emit)(StationEvent::State(st));
+        }
     }
 }
 
@@ -452,6 +465,26 @@ impl<T> EngineEvents for (T, Vec<QsoEvent>) {
     fn events(&self) -> &[QsoEvent] {
         &self.1
     }
+}
+
+fn station_state(i: &Inner) -> StationState {
+    StationState {
+        rx: i.freqs.0,
+        tx: i.freqs.1,
+        tx_enable: i.enabled,
+        transmitting: i.current.is_some(),
+        qso: qso_state(i),
+    }
+}
+
+/// The state, if it differs from what was last reported (and remember it).
+fn changed(i: &mut Inner) -> Option<StationState> {
+    let st = station_state(i);
+    if i.last.as_ref() == Some(&st) {
+        return None;
+    }
+    i.last = Some(st.clone());
+    Some(st)
 }
 
 fn qso_state(i: &Inner) -> QsoState {

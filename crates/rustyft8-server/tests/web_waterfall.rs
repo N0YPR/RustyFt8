@@ -60,12 +60,14 @@ fn streams_waterfall_rows() {
         m => panic!("expected hello, got {m:?}"),
     }
     match ws.read().unwrap() {
-        Message::Text(t) => assert_eq!(t.as_str(), r#"{"type":"freqs","rx":1500,"tx":1500}"#),
-        m => panic!("expected freqs, got {m:?}"),
-    }
-    match ws.read().unwrap() {
-        Message::Text(t) => assert_eq!(t.as_str(), r#"{"type":"tx_enable","on":false,"available":false}"#),
-        m => panic!("expected tx_enable, got {m:?}"),
+        Message::Text(t) => {
+            let s: serde_json::Value = serde_json::from_str(t.as_str()).unwrap();
+            assert_eq!(s["type"], "state");
+            assert_eq!((s["rx"].as_u64(), s["tx"].as_u64()), (Some(1500), Some(1500)));
+            assert_eq!((s["can_transmit"].as_bool(), s["tx_enable"].as_bool()), (Some(false), Some(false)));
+            assert!(s["qso"].is_null(), "no station attached");
+        }
+        m => panic!("expected state, got {m:?}"),
     }
 
     // The subscription is registered when the upgrade is handled; wait for it.
@@ -115,8 +117,7 @@ fn decodes_are_sent_live_and_replayed_to_late_clients() {
     let server = WebServer::start("127.0.0.1:0").unwrap();
     let mut early = connect(&server);
     assert_eq!(read_json(&mut early)["type"], "hello");
-    assert_eq!(read_json(&mut early)["type"], "freqs");
-    assert_eq!(read_json(&mut early)["type"], "tx_enable");
+    assert_eq!(read_json(&mut early)["type"], "state");
     let t0 = Instant::now();
     while server.clients() == 0 {
         assert!(t0.elapsed() < Duration::from_secs(5), "client never registered");
@@ -142,8 +143,7 @@ fn decodes_are_sent_live_and_replayed_to_late_clients() {
     // A client connecting afterwards gets the same message straight after hello.
     let mut late = connect(&server);
     assert_eq!(read_json(&mut late)["type"], "hello");
-    assert_eq!(read_json(&mut late)["type"], "freqs");
-    assert_eq!(read_json(&mut late)["type"], "tx_enable");
+    assert_eq!(read_json(&mut late)["type"], "state");
     check(&read_json(&mut late));
 }
 
@@ -163,8 +163,8 @@ fn a_client_sets_the_frequencies_and_everyone_hears() {
     for ws in [&mut a, &mut b] {
         assert_eq!(read_json(ws)["type"], "hello");
         let f = read_json(ws);
+        assert_eq!(f["type"], "state");
         assert_eq!((f["rx"].as_u64(), f["tx"].as_u64()), (Some(1500), Some(1500)));
-        assert_eq!(read_json(ws)["type"], "tx_enable");
     }
     wait_for_clients(&server, 2);
 
@@ -174,7 +174,7 @@ fn a_client_sets_the_frequencies_and_everyone_hears() {
     a.send(Message::text(r#"{"type":"set_freq","rx":1234.4}"#)).unwrap();
     for ws in [&mut a, &mut b] {
         let f = read_json(ws);
-        assert_eq!(f["type"], "freqs");
+        assert_eq!(f["type"], "state");
         assert_eq!((f["rx"].as_u64(), f["tx"].as_u64()), (Some(1234), Some(1500)));
     }
     b.send(Message::text(r#"{"type":"set_freq","tx":99999}"#)).unwrap();
@@ -190,6 +190,6 @@ fn a_client_sets_the_frequencies_and_everyone_hears() {
     let mut c = connect(&server);
     assert_eq!(read_json(&mut c)["type"], "hello");
     let f = read_json(&mut c);
-    assert_eq!(read_json(&mut c)["type"], "tx_enable");
+    assert_eq!(f["type"], "state");
     assert_eq!((f["rx"].as_u64(), f["tx"].as_u64()), (Some(1234), Some(800)));
 }
