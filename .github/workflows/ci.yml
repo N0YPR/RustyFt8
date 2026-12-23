@@ -14,6 +14,8 @@ on:
 env:
   REGISTRY: ghcr.io
   CARGO_TERM_COLOR: always
+  # Fail the build if the web UI cannot be built, instead of embedding a placeholder page.
+  RUSTYFT8_REQUIRE_UI: "1"
 
 jobs:
   # Build the CI image only when it is missing. It is tagged by a hash of the
@@ -74,6 +76,22 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('web/package-lock.json') }}
+          restore-keys: ${{ runner.os }}-npm-
+
+      # The server crate's build.rs would do this too; doing it first makes a UI build
+      # failure its own step. RUSTYFT8_REQUIRE_UI (below) then makes the cargo steps fail
+      # rather than quietly embed the "UI not built" placeholder.
+      - name: Build web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
 
       # No `cargo fmt --check` gate: much of this code is laid out to mirror the
       # WSJT-X routine it ports, and default rustfmt would reflow it. Add one
