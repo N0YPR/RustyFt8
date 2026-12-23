@@ -19,6 +19,8 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+// Parsed once at start-up: one variant being large (listen's options) costs nothing.
+#[allow(clippy::large_enum_variant)]
 enum Cmd {
     /// Encode a message; print packing details (like WSJT-X ft8code) and optionally write a WAV.
     Encode {
@@ -185,6 +187,11 @@ enum Cmd {
         #[arg(long)]
         data_ptt: bool,
     },
+    /// Download the latest cty.dat (callsign prefixes to countries) to ~/.rustyft8/cty.dat.
+    ///
+    /// A copy is built in, so this is only needed to pick up changes since this build; the
+    /// server uses whichever is newer.
+    UpdateCty,
     /// Show what Hamlib's rigctld reports for the radio, and optionally set its frequency or mode.
     ///
     /// Examples:
@@ -248,9 +255,12 @@ enum Cmd {
         /// Your callsign: enables transmitting from the web UI (needs --web and --tx-device or --tx-wav)
         #[arg(long)]
         call: Option<String>,
-        /// Your 4-character grid
+        /// Your 4-character grid: distances and bearings to other stations, and transmitting
         #[arg(long, default_value = "")]
         grid: String,
+        /// cty.dat for countries (default: the newer of the built-in copy and ~/.rustyft8/cty.dat)
+        #[arg(long)]
+        cty: Option<String>,
         /// Transmit audio out of this sound-card output ("default" for the system default)
         #[arg(long)]
         tx_device: Option<String>,
@@ -458,12 +468,14 @@ fn main() {
             send(&message, freq, &slot, &wav_dir, device.as_deref(), level, rigctld.as_deref(), data_ptt);
         }
         Cmd::Rig { rigctld, freq, mode } => rig(&rigctld, freq, mode.as_deref()),
+        Cmd::UpdateCty => update_cty(),
         Cmd::Listen {
             source, file, web, host, port, freq, device, channel, ft4, depth, clock, seconds,
-            call, grid, tx_device, tx_wav, rigctld, data_ptt, tx_level, hold_tx,
+            call, grid, cty, tx_device, tx_wav, rigctld, data_ptt, tx_level, hold_tx,
         } => {
+            let my_grid = grid.clone();
             let tx = call.map(|call| TxOpts { call, grid, device: tx_device, wav: tx_wav, rigctld, data_ptt, level: tx_level, hold_tx });
-            let opts = ListenOpts { file: file.as_deref(), web: web.as_deref(), tx };
+            let opts = ListenOpts { file: file.as_deref(), web: web.as_deref(), tx, grid: my_grid, cty };
             listen(&source, &host, port, freq, device.as_deref(), &channel, ft4, depth, &clock, seconds, opts);
         }
         Cmd::Tones { message } => {
@@ -521,6 +533,30 @@ struct ListenOpts<'a> {
     file: Option<&'a str>,
     web: Option<&'a str>,
     tx: Option<TxOpts>,
+    grid: String,
+    cty: Option<String>,
+}
+
+/// The decode enricher for the web UI: your grid, and the newest cty.dat available.
+fn make_enricher(grid: &str, cty: Option<&str>) -> rustyft8_server::enrich::Enricher {
+    use rustyft8_server::enrich::{cty::default_path, Cty, Enricher};
+    let cty = match cty {
+        Some(p) => match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| Cty::parse(&t)) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("--cty {p}: {e}");
+                std::process::exit(2);
+            }
+        },
+        None => Cty::best(default_path().as_deref()),
+    };
+    eprintln!(
+        "countries: cty.dat {} ({} entities){}",
+        cty.version.as_deref().unwrap_or("?"),
+        cty.entities(),
+        if grid.is_empty() { "; no --grid, so no distances" } else { "" }
+    );
+    Enricher::new((!grid.is_empty()).then_some(grid), Some(cty))
 }
 
 /// `listen`'s transmit options, present when a callsign was given.
@@ -813,7 +849,8 @@ fn listen(
     eprintln!("{:>4} {:>5} {:>5}    message", "SNR", "DT", "Hz");
 
     if ft4 {
-        run_listen(src.as_mut(), seconds, web, ft4_decoder(depth));
+        let enricher = web.as_ref().map(|_| make_enricher(&opts.grid, opts.cty.as_deref()));
+        run_listen(src.as_mut(), seconds, web, ft4_decoder(depth, enricher));
         return;
     }
 
@@ -829,6 +866,7 @@ fn listen(
     });
 
     let st = station.clone();
+    let mut enricher = web.as_ref().map(|_| make_enricher(&opts.grid, opts.cty.as_deref()));
     run_listen(src.as_mut(), seconds, web, move |c, server| {
         if let Some(st) = &st {
             // The QSO steers the decoder as in WSJT-X: own and DX calls for a-priori decoding,
@@ -862,6 +900,7 @@ fn listen(
                         freq: d.freq,
                         message: d.message.clone(),
                         ap: d.ap_type.clamp(0, 255) as u8,
+                        info: enricher.as_mut().and_then(|e| e.enrich(&d.message)),
                     })
                     .collect();
                 server.send_decodes("FT8", ev.slot_start, web_stage(&ev.stage), &list);
@@ -942,7 +981,10 @@ where
 }
 
 /// FT4 has no streaming decoder yet, so buffer whole slots and decode them.
-fn ft4_decoder(depth: i32) -> impl FnMut(AudioChunk, Option<&WebServer>) + Send + 'static {
+fn ft4_decoder(
+    depth: i32,
+    mut enricher: Option<rustyft8_server::enrich::Enricher>,
+) -> impl FnMut(AudioChunk, Option<&WebServer>) + Send + 'static {
     use rustyft8::ft4::decode::{Decoder as Ft4Decoder, Params as Ft4Params};
     const SLOT: usize = 21 * 3456; // what WSJT-X buffers for one FT4 slot
 
@@ -965,7 +1007,10 @@ fn ft4_decoder(depth: i32) -> impl FnMut(AudioChunk, Option<&WebServer>) + Send 
             if let Some(server) = server {
                 let list: Vec<_> = found
                     .into_iter()
-                    .map(|d| WebDecode { snr: d.snr, dt: d.dt, freq: d.freq, message: d.message, ap: 0 })
+                    .map(|d| {
+                        let info = enricher.as_mut().and_then(|e| e.enrich(&d.message));
+                        WebDecode { snr: d.snr, dt: d.dt, freq: d.freq, message: d.message, ap: 0, info }
+                    })
                     .collect();
                 // Not slot-aligned yet, so this is when the buffer began.
                 server.send_decodes("FT4", buf_time, DecodeStage::Final, &list);
@@ -1139,4 +1184,36 @@ fn send(
             }
         }
     }
+}
+
+/// Download the latest cty.dat to ~/.rustyft8/cty.dat.
+fn update_cty() {
+    use rustyft8_server::enrich::{cty, Cty};
+    let Some(path) = cty::default_path() else {
+        eprintln!("HOME is not set: nowhere to save cty.dat");
+        std::process::exit(1);
+    };
+    eprintln!("downloading {} ...", cty::CTY_URL);
+    let text = match cty::download() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+    let new = Cty::parse(&text).expect("download() checked it parses");
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&path, &text) {
+        eprintln!("{}: {e}", path.display());
+        std::process::exit(1);
+    }
+    let built_in = Cty::bundled().version;
+    println!("saved cty.dat {} ({} entities) to {}", new.version.as_deref().unwrap_or("?"), new.entities(), path.display());
+    println!(
+        "built-in copy: {}; the server will use {}",
+        built_in.as_deref().unwrap_or("?"),
+        if new.version > built_in { "the downloaded one" } else { "the built-in one (it is as new)" }
+    );
 }

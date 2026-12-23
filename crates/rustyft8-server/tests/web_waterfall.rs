@@ -124,7 +124,7 @@ fn decodes_are_sent_live_and_replayed_to_late_clients() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    let d = WebDecode { snr: -12, dt: 0.25, freq: 1234.0, message: "CQ K1ABC FN42".into(), ap: 0 };
+    let d = WebDecode { snr: -12, dt: 0.25, freq: 1234.0, message: "CQ K1ABC FN42".into(), ap: 0, info: None };
     server.send_decodes("FT8", 1_766_448_030.0, DecodeStage::Early, &[d]);
     server.send_decodes("FT8", 1_766_448_030.0, DecodeStage::Final, &[]); // empty: not sent
 

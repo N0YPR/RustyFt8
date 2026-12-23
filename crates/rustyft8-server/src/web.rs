@@ -50,6 +50,9 @@
 //!   `slot` is the UTC start of the slot (Unix seconds). `stage` is `early` (~11.8 s into
 //!   the slot), `final` (~14.4 s; only decodes not already sent) or `rescue`. `freq` is tone 0
 //!   in Hz, and `ap` is the a-priori type, 0 for a plain decode (9 marks a rescue decode).
+//!   A decode may carry `info`, what the server knows about the sender
+//!   ([`crate::enrich::Info`]): `call`, `grid`, `grid_in_msg`, `km`, `bearing`, `country`
+//!   (`name`, `prefix`, `continent`, `cq_zone`, `itu_zone`) and `regions` (e.g. `["US-CO"]`).
 //!
 //! * `logged` (text): a completed QSO: `call`, `grid`, `rpt_sent`, `rpt_rcvd`, `freq`,
 //!   `my_grid`, `start`, `end`.
@@ -150,6 +153,9 @@ pub struct WebDecode {
     #[serde(rename = "msg")]
     pub message: String,
     pub ap: u8,
+    /// What the server knows about the sender (see [`crate::enrich`]); absent when nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub info: Option<crate::enrich::Info>,
 }
 
 /// Which decoder pass produced a batch of decodes.
