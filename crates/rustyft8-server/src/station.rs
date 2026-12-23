@@ -361,7 +361,12 @@ impl Station {
                     out.push(StationEvent::Logged(rec.clone()));
                 }
             }
-            // The engine moves TX onto a partner unless told to hold it.
+            // The engine moves RX onto the station being worked, and TX too unless told to hold
+            // it, as WSJT-X does. Follow it, so the UI and the decoder see the same.
+            let erx = i.engine.rx_freq().round() as u32;
+            if erx != i.freqs.0 {
+                i.freqs.0 = erx;
+            }
             let etx = i.engine.tx_freq().round() as u32;
             if etx != i.freqs.1 && i.raw.is_none() {
                 i.freqs.1 = etx;

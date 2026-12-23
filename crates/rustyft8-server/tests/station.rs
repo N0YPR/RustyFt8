@@ -158,9 +158,13 @@ fn answering_a_cq_queues_tx1_in_the_other_slots() {
     assert!(st.tx_enabled(), "answering turns Enable TX on");
     run(&mut s, &rec, 14.5, 29.0);
     assert_eq!(sent_slots(&rec), vec![15.0]);
-    // The engine moved TX onto the partner, as WSJT-X does unless TX is held.
-    let freqs = rec.events.lock().unwrap().iter().filter_map(|e| match e { StationEvent::State(s) => Some(s.tx), _ => None }).next_back();
-    assert_eq!(freqs, Some(1234));
+    // The engine moved RX and TX onto the partner, as WSJT-X does (TX unless held), and the
+    // state and the decoder follow.
+    let last = rec.events.lock().unwrap().iter().filter_map(|e| match e { StationEvent::State(s) => Some((s.rx, s.tx)), _ => None }).next_back();
+    assert_eq!(last, Some((1234, 1234)));
+    let (mut decoder, mut params) = (rustyft8::Decoder::new(), rustyft8::Params::default());
+    st.apply_to_decoder(&mut decoder, &mut params);
+    assert_eq!((params.rx_freq, params.tx_freq), (1234.0, 1234.0));
 }
 
 #[test]
