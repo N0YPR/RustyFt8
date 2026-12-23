@@ -1127,6 +1127,7 @@ fn send(
                 return;
             }
             Some(TxEvent::Halted { .. }) => return,
+            Some(TxEvent::TuneStarted { .. } | TxEvent::TuneStopped { .. }) => {} // `send` never tunes
             Some(TxEvent::Failed { error, .. }) => {
                 eprintln!("failed: {error}");
                 std::process::exit(1);

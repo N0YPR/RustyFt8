@@ -77,7 +77,8 @@ pub struct QsoState {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "web", derive(serde::Serialize))]
 pub struct TxStatus {
-    /// `keyed`, `started`, `finished`, `halted` or `failed`.
+    /// `keyed`, `started`, `finished`, `halted` or `failed`; for tuning, `tune_started` and
+    /// `tune_stopped` (with the reason, `stopped`, `timeout` or `halted`, in `error`).
     pub event: &'static str,
     pub slot: f64,
     #[cfg_attr(feature = "web", serde(rename = "msg"))]
@@ -102,8 +103,10 @@ pub struct StationState {
     /// Hold TX frequency: answering a station moves RX onto it but leaves TX where it is
     /// (WSJT-X's "Hold Tx Freq").
     pub hold_tx: bool,
-    /// Keyed now (from keying PTT until it is released).
+    /// Keyed now (from keying PTT until it is released), tuning included.
     pub transmitting: bool,
+    /// Sending a steady tune tone ([`Station::tune`]).
+    pub tuning: bool,
     /// The radio's dial frequency, Hz: read from rig control (and kept up to date when the
     /// knob is turned), or the frequency a network receiver was started on; `None` if unknown.
     pub dial: Option<u64>,
@@ -134,6 +137,7 @@ struct Inner {
     raw: Option<RawTx>,
     /// The transmission keyed now, if any: (slot, message, freq).
     current: Option<(f64, String, f32)>,
+    tuning: bool,
     runner: Option<Arc<TxRunner>>,
     dial: Option<u64>,
     /// Rig control for the dial, if any. Its own lock: rig I/O never holds up the station.
@@ -171,6 +175,7 @@ impl Station {
                 enabled: false,
                 raw: None,
                 current: None,
+                tuning: false,
                 runner: None,
                 dial: None,
                 dial_ctl: None,
@@ -380,6 +385,20 @@ impl Station {
         self.with(|i| i.engine.config_mut().hold_tx_freq = on);
     }
 
+    /// Start or stop tuning: key the radio now and send a steady tone at the TX frequency, for
+    /// an antenna tuner or setting the drive level (WSJT-X's Tune). Independent of Enable TX;
+    /// cuts short a transmission in progress; stops by itself after
+    /// [`TxConfig::tune_max`](crate::tx::TxConfig::tune_max), or on [`halt`](Self::halt).
+    pub fn tune(&self, on: bool) -> Result<(), String> {
+        let (runner, freq) = {
+            let i = self.inner.lock().unwrap();
+            (i.runner.clone(), i.freqs.1 as f32)
+        };
+        let runner = runner.ok_or("no transmitter is attached")?;
+        runner.tune(on, freq);
+        Ok(())
+    }
+
     /// Queue Tx1..Tx6 next, as WSJT-X's Tx buttons do.
     pub fn set_tx_number(&self, n: u8) {
         self.with(|i| i.engine.set_tx_number(n));
@@ -510,7 +529,20 @@ impl Station {
                 }
                 TxEvent::Failed { slot_start, error } => {
                     i.current = None;
+                    i.tuning = false;
                     TxStatus { event: "failed", slot: slot_start, message: msg, freq, late: None, error: Some(error) }
+                }
+                TxEvent::TuneStarted { freq } => {
+                    let now = (self.clock)();
+                    i.current = Some((now, "TUNE".into(), freq));
+                    i.tuning = true;
+                    TxStatus { event: "tune_started", slot: now, message: None, freq: Some(freq), late: None, error: None }
+                }
+                TxEvent::TuneStopped { reason } => {
+                    i.current = None;
+                    i.tuning = false;
+                    let slot = cur.map(|c| c.0).unwrap_or_else(|| (self.clock)());
+                    TxStatus { event: "tune_stopped", slot, message: None, freq, late: None, error: Some(reason.to_string()) }
                 }
             };
             (status, changed(&mut i)) // `transmitting` may have changed
@@ -548,6 +580,7 @@ fn station_state(i: &Inner) -> StationState {
         tx_enable: i.enabled,
         hold_tx: i.engine.config().hold_tx_freq,
         transmitting: i.current.is_some(),
+        tuning: i.tuning,
         dial: i.dial,
         dial_control: i.dial_ctl.is_some(),
         qso: qso_state(i),

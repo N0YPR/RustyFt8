@@ -15,10 +15,12 @@ pub fn system_time() -> f64 {
 }
 
 /// Instructions for a running scheduler.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TxCommand {
     /// Stop the current transmission now (see [`TxScheduler::halt`]).
     Halt,
+    /// Start or stop tuning at `freq` Hz (see [`TxScheduler::tune`]).
+    Tune { on: bool, freq: f32 },
 }
 
 /// A [`TxScheduler`] ticking on its own thread. Shareable between threads (`Sync`).
@@ -44,6 +46,7 @@ impl TxRunner {
                 let wait = (scheduler.next_due(now) - now).clamp(0.0, 0.02);
                 let events = match cmd_rx.recv_timeout(Duration::from_secs_f64(wait)) {
                     Ok(TxCommand::Halt) => scheduler.halt(),
+                    Ok(TxCommand::Tune { on, freq }) => scheduler.tune(on, freq, clock()),
                     Err(RecvTimeoutError::Timeout) => scheduler.tick(clock()),
                     Err(RecvTimeoutError::Disconnected) => return, // dropping `scheduler` unkeys
                 };
@@ -59,6 +62,13 @@ impl TxRunner {
     pub fn halt(&self) {
         if let Some(c) = &self.commands {
             let _ = c.send(TxCommand::Halt);
+        }
+    }
+
+    /// Start or stop tuning at `freq` Hz.
+    pub fn tune(&self, on: bool, freq: f32) {
+        if let Some(c) = &self.commands {
+            let _ = c.send(TxCommand::Tune { on, freq });
         }
     }
 

@@ -27,6 +27,9 @@ pub struct TxConfig {
     pub ask_ahead: f64,
     /// Output level, as a fraction of full scale. Set it so the radio's ALC stays at zero.
     pub level: f32,
+    /// Longest a [`tune`](TxScheduler::tune) runs before it stops by itself, seconds, so a
+    /// forgotten Tune cannot leave the transmitter on.
+    pub tune_max: f64,
 }
 
 impl Default for TxConfig {
@@ -39,6 +42,7 @@ impl Default for TxConfig {
             max_late: 1.5,
             ask_ahead: 0.1,
             level: 0.5,
+            tune_max: 60.0,
         }
     }
 }
@@ -79,6 +83,10 @@ pub enum TxEvent {
     Halted { slot_start: f64 },
     /// A transmission could not be made, or was abandoned; PTT has been released.
     Failed { slot_start: f64, error: String },
+    /// Tuning: PTT keyed and a steady tone at `freq` Hz going out.
+    TuneStarted { freq: f32 },
+    /// Tuning ended and PTT was released: `"stopped"`, `"timeout"` or `"halted"`.
+    TuneStopped { reason: &'static str },
 }
 
 enum State {
@@ -89,6 +97,8 @@ enum State {
     Keyed { slot: f64, audio_at: f64, samples: Vec<f32>, late: f64 },
     /// Audio going out until `ends`.
     Playing { slot: f64, ends: f64 },
+    /// A steady tune tone, until `ends` at the latest.
+    Tuning { ends: f64 },
 }
 
 /// Runs transmissions: asks a [`TxSource`] before each slot, keys a [`Ptt`], plays through an
@@ -113,9 +123,68 @@ impl TxScheduler {
         &self.cfg
     }
 
-    /// True from keying PTT until it is released.
+    /// True from keying PTT until it is released (tuning included).
     pub fn is_transmitting(&self) -> bool {
-        matches!(self.state, State::Keyed { .. } | State::Playing { .. })
+        matches!(self.state, State::Keyed { .. } | State::Playing { .. } | State::Tuning { .. })
+    }
+
+    /// True while tuning.
+    pub fn is_tuning(&self) -> bool {
+        matches!(self.state, State::Tuning { .. })
+    }
+
+    /// Start or stop tuning: key PTT now (not at a slot) and send a steady tone at `freq` Hz
+    /// and the configured level, until stopped, halted, or [`TxConfig::tune_max`] passes.
+    /// Starting cuts short any transmission in progress; none starts while tuning.
+    pub fn tune(&mut self, on: bool, freq: f32, now: f64) -> Vec<TxEvent> {
+        let mut ev = Vec::new();
+        if !on {
+            if self.is_tuning() {
+                self.end_tune("stopped", &mut ev);
+            }
+            return ev;
+        }
+        if !freq.is_finite() || !(0.0..=5000.0).contains(&freq) {
+            ev.push(TxEvent::Failed { slot_start: now, error: format!("tune frequency {freq} Hz is outside 0-5000 Hz") });
+            return ev;
+        }
+        match std::mem::replace(&mut self.state, State::Idle) {
+            State::Idle | State::Armed { .. } => {}
+            State::Tuning { .. } => self.sink.stop(), // retune: replace the tone, stay keyed
+            State::Keyed { slot, .. } | State::Playing { slot, .. } => {
+                self.sink.stop();
+                ev.push(TxEvent::Halted { slot_start: slot });
+            }
+        }
+        if let Err(e) = self.ptt.set(true) {
+            let _ = self.ptt.set(false);
+            ev.push(TxEvent::Failed { slot_start: now, error: e.to_string() });
+            return ev;
+        }
+        // Silence for the PTT lead, then the tone, ramped in over 10 ms so it does not click.
+        let lead = (self.cfg.ptt_lead * 12_000.0) as usize;
+        let n = (self.cfg.tune_max * 12_000.0) as usize;
+        let w = 2.0 * std::f64::consts::PI * freq as f64 / 12_000.0;
+        let mut tone = vec![0f32; lead];
+        tone.extend((0..n).map(|i| {
+            let ramp = (i as f32 / 120.0).min(1.0);
+            self.cfg.level * ramp * (w * i as f64).sin() as f32
+        }));
+        if let Err(e) = self.sink.play(tone, now) {
+            let _ = self.ptt.set(false);
+            ev.push(TxEvent::Failed { slot_start: now, error: e.to_string() });
+            return ev;
+        }
+        ev.push(TxEvent::TuneStarted { freq });
+        self.state = State::Tuning { ends: now + self.cfg.ptt_lead + self.cfg.tune_max };
+        ev
+    }
+
+    fn end_tune(&mut self, reason: &'static str, ev: &mut Vec<TxEvent>) {
+        self.sink.stop();
+        let _ = self.ptt.set(false);
+        self.state = State::Idle;
+        ev.push(TxEvent::TuneStopped { reason });
     }
 
     /// Advance to time `now` (corrected UTC, Unix seconds) and return what happened.
@@ -123,6 +192,13 @@ impl TxScheduler {
         let mut ev = Vec::new();
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => self.maybe_start(now, &mut ev),
+            State::Tuning { ends } => {
+                if now >= ends {
+                    self.end_tune("timeout", &mut ev);
+                } else {
+                    self.state = State::Tuning { ends };
+                }
+            }
             State::Armed { slot, key_at, audio_at, samples, late, req } => {
                 if now < key_at {
                     self.state = State::Armed { slot, key_at, audio_at, samples, late, req };
@@ -171,6 +247,11 @@ impl TxScheduler {
     pub fn halt(&mut self) -> Vec<TxEvent> {
         let slot = match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => return Vec::new(),
+            State::Tuning { .. } => {
+                let mut ev = Vec::new();
+                self.end_tune("halted", &mut ev);
+                return ev;
+            }
             State::Armed { slot, .. } | State::Keyed { slot, .. } | State::Playing { slot, .. } => slot,
         };
         self.sink.stop();
@@ -182,6 +263,7 @@ impl TxScheduler {
     pub fn next_due(&self, now: f64) -> f64 {
         match &self.state {
             State::Armed { key_at, .. } => *key_at,
+            State::Tuning { ends } => *ends,
             State::Keyed { audio_at, .. } => *audio_at,
             State::Playing { ends, .. } => (ends + self.cfg.ptt_tail).max(now),
             // Before the next window: sleep until it opens. In it: keep asking.

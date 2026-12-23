@@ -288,6 +288,23 @@ fn halt_cuts_the_transmission_and_unkeys_at_once() {
         rec.events.lock().unwrap().iter().filter_map(|e| match e { StationEvent::State(s) => Some(s.transmitting), _ => None }).collect();
     tx.dedup();
     assert_eq!(tx, vec![false, true, false]);
+
+    // Tune: on, reported in the state as tuning (and transmitting), then off.
+    let tuning = |want: bool| {
+        let t0 = Instant::now();
+        while st.state().tuning != want {
+            assert!(t0.elapsed() < Duration::from_secs(3), "tuning never became {want}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    st.tune(true).unwrap();
+    tuning(true);
+    assert!(st.transmitting());
+    assert_eq!(rec.ptt.lock().unwrap().last(), Some(&true));
+    st.tune(false).unwrap();
+    tuning(false);
+    assert!(!st.transmitting());
+    assert_eq!(rec.ptt.lock().unwrap().last(), Some(&false));
 }
 
 #[test]
@@ -361,6 +378,11 @@ fn the_websocket_drives_the_station() {
     let r = next(&mut ws);
     assert_eq!((r["type"].as_str(), r["hold_tx"].as_bool()), (Some("state"), Some(true)));
 
+    // No transmitter attached to this station: tune is refused.
+    send(&mut ws, r#"{"type":"tune","on":true}"#);
+    let r = next(&mut ws);
+    assert_eq!((r["type"].as_str(), r["request"].as_str()), (Some("error"), Some("tune")));
+    let r = { send(&mut ws, r#"{"type":"get_state"}"#); next(&mut ws) };
     // No rig control on this station: dial unknown, and set_dial is refused.
     assert!(r["dial"].is_null() && r["dial_control"] == false);
     send(&mut ws, r#"{"type":"set_dial","hz":14074000}"#);

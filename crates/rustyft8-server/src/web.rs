@@ -26,7 +26,8 @@
 //!   ```
 //!
 //!   `rx`/`tx` are the audio frequencies in Hz; `tx_enable` is the Enable TX switch; `hold_tx`
-//!   keeps TX where it is when a station is answered (RX still moves onto it); `dial` is the
+//!   keeps TX where it is when a station is answered (RX still moves onto it); `tuning` is
+//!   true while a tune tone is going out (`transmitting` is too); `dial` is the
 //!   radio's dial frequency in Hz (null if unknown), kept up to date from rig control, and
 //!   `dial_control` says whether `set_dial` can change it;
 //!   `transmitting` is true from keying to unkeying; `can_transmit` is false when this server
@@ -71,6 +72,10 @@
 //! * `set_tx_msg`: `{"type":"set_tx_msg","n":3}` - queue Tx1..Tx6 next.
 //! * `set_hold_tx`: `{"type":"set_hold_tx","on":true}` - Hold TX frequency, as WSJT-X's
 //!   "Hold Tx Freq": answering a station moves RX onto it but TX stays put.
+//! * `tune`: `{"type":"tune","on":true}` - WSJT-X's Tune: key now and send a steady tone at
+//!   the TX frequency (for a tuner or setting the drive level) until `"on":false`, `halt`, or a
+//!   60 s limit. Independent of Enable TX; cuts short a transmission in progress. `tuning` in
+//!   `state` shows it; `tx` events `tune_started` and `tune_stopped` (reason in `error`).
 //! * `set_dial`: `{"type":"set_dial","hz":14074000}` - tune the radio (needs rig control); the
 //!   new frequency comes back in `state`, read back from the radio.
 //! * `abort`: forget the current QSO, Enable TX off.
@@ -189,6 +194,7 @@ enum ClientMsg {
     SetTxMsg { n: u8 },
     SetHoldTx { on: bool },
     SetDial { hz: f64 },
+    Tune { on: bool },
     Abort,
 }
 
@@ -239,11 +245,11 @@ impl Catchup {
     fn state_msg(&self) -> Utf8Bytes {
         match &self.station {
             Some(s) => tagged("state", serde_json::json!({
-                "rx": s.rx, "tx": s.tx, "tx_enable": s.tx_enable, "hold_tx": s.hold_tx, "transmitting": s.transmitting,
+                "rx": s.rx, "tx": s.tx, "tx_enable": s.tx_enable, "hold_tx": s.hold_tx, "transmitting": s.transmitting, "tuning": s.tuning,
                 "dial": s.dial, "dial_control": s.dial_control, "can_transmit": true, "qso": s.qso,
             })),
             None => tagged("state", serde_json::json!({
-                "rx": self.freqs.rx, "tx": self.freqs.tx, "tx_enable": false, "hold_tx": false, "transmitting": false,
+                "rx": self.freqs.rx, "tx": self.freqs.tx, "tx_enable": false, "hold_tx": false, "transmitting": false, "tuning": false,
                 "dial": null, "dial_control": false, "can_transmit": false, "qso": null,
             })),
         }
@@ -311,6 +317,7 @@ impl Shared {
                 Ok(())
             }),
             ClientMsg::SetHoldTx { on } => need("set_hold_tx").map(|s| s.set_hold_tx(on)),
+            ClientMsg::Tune { on } => need("tune").and_then(|s| s.tune(on).map_err(|e| vec![error_msg("tune", &e)])),
             ClientMsg::SetDial { hz } => {
                 need("set_dial").and_then(|s| s.set_dial(hz).map_err(|e| vec![error_msg("set_dial", &e)]))
             }
