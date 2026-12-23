@@ -1,0 +1,3 @@
+node_modules/
+# Built by `npm run build` (cargo build runs it via the server crate's build.rs).
+dist/

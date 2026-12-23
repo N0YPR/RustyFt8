@@ -42,8 +42,9 @@ That goal is why the project looks the way it does:
 * **The radio sequences itself.** Tapping a callsign on a phone should finish the QSO; a
   touchscreen is a poor place to pick each message by hand.
 
-Status: the protocol library and the back end exist and are verified. The websocket interface and
-the web UI are the remaining pieces, and the UI is a separate project.
+Status: the protocol library and the back end exist and are verified. The websocket interface is
+under way: a barebones browser UI built into the server already shows a live waterfall and the
+decodes on a phone or tablet (see [In a browser](#in-a-browser)).
 
 ## Crates
 
@@ -51,12 +52,12 @@ the web UI are the remaining pieces, and the UI is a separate project.
 |---|---|
 | [`rustyft8`](crates/rustyft8) | the protocol: messages, FEC, modulation, DSP, the FT8 and FT4 decoders, slot timing and clock recovery |
 | [`rustyft8-cli`](crates/rustyft8-cli) | command-line encoder, decoder and test-signal generator |
-| [`rustyft8-server`](crates/rustyft8-server) | the back end: live audio input and QSO automation now, the UI-facing interface in time |
+| [`rustyft8-server`](crates/rustyft8-server) | the back end: live audio input, QSO automation, and the websocket interface a UI talks to (experimental) |
 
 The split is deliberate: everything in `rustyft8` is verified against WSJT-X and must stay that
 way, and it carries no async runtime, wire format or application policy. `rustyft8-server` holds
 what cannot be verified that way (WSJT-X's sequencing lives in GUI code) and what a user
-interface needs. The web UI itself is a separate project.
+interface needs. The browser UI lives in [`web/`](web) and is built into the server binary.
 
 ```sh
 cargo build --release     # binary at target/release/rustyft8
@@ -111,6 +112,21 @@ and use `--source soundcard` instead.
 Protocol details, the Rust API for each source, and the current verification status are in
 [`crates/rustyft8-server/README.md`](crates/rustyft8-server/README.md).
 
+### In a browser
+
+Add `--web` to any `listen` command and open the printed address on a phone on the same network:
+
+```sh
+rustyft8 listen --source openwebrx --host some-receiver.example.org --freq 7074 --web 0.0.0.0:8080
+```
+
+On a tablet it shows everything on one screen: a spectrum and waterfall across the top, then
+WSJT-X's two decode panes (Band Activity and Rx Frequency), a space for the QSO, and the RX/TX
+controls. On a phone you switch between the decodes and the waterfall. Tap the waterfall to move
+TX there, drag the green RX or red TX flag to move either, or tap a decode to move RX to it. It is an early, barebones UI: the QSO engine is not connected yet.
+The UI is in [`web/`](web) (Vue and Bootstrap, built with Vite); `cargo build` builds it with npm
+when Node is installed and embeds it in the binary.
+
 ## Layout
 
 ```
@@ -125,7 +141,8 @@ crates/
     audio/    WAV I/O and test-signal synthesis
   rustyft8-cli/src/      the command-line front end
   rustyft8-server/src/   back end: audio/ (live input), qso/ (automation),
-                         later the UI-facing interface
+                         waterfall.rs, web.rs (websocket server, experimental)
+web/                     the browser UI (Vue, Bootstrap, Vite), embedded in the server binary
 reference/               unmodified WSJT-X 3.0.2 source, used to build the comparison binaries
 tools/                   fixture generators and comparison harnesses
 ```

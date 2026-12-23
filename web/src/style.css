@@ -1,0 +1,16 @@
+/* SPDX-FileCopyrightText: 2026 John Rudolf Lewis (N0YPR) */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Bootstrap's dark theme, nudged toward a radio display. */
+:root, [data-bs-theme="dark"] {
+  --bs-body-bg: #0b0f14;
+  --bs-body-color: #d6dde6;
+  --bs-secondary-color: #7d8a99;
+  --bs-border-color: #263241;
+  --rf-panel: #131a22;
+  --rf-accent: #ffb020;
+  --rf-rx: #3ccf6e;
+  --rf-tx: #ff5a5f;
+  --rf-cq: #8ff0b0;
+}
+html, body { height: 100%; margin: 0; overscroll-behavior: none; }
+body { font-size: 14px; }

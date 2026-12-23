@@ -1,0 +1,66 @@
+<!-- SPDX-FileCopyrightText: 2026 John Rudolf Lewis (N0YPR) -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- One WSJT-X decode pane: slot separators and decodes, newest at the bottom. It follows new
+     decodes unless the user has scrolled up to read older ones. -->
+<script setup>
+import { nextTick, ref, watch } from "vue";
+import { utc } from "../lib/waterfall.js";
+
+const props = defineProps({ title: String, entries: Array, empty: String });
+const emit = defineEmits(["pick"]);
+const list = ref();
+
+watch(() => props.entries.length, async () => {
+  const el = list.value;
+  if (!el) return;
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  await nextTick();
+  if (atBottom) el.scrollTop = el.scrollHeight;
+});
+</script>
+
+<template>
+  <div class="dl">
+    <div class="dl-head"><span>{{ title }}</span><slot name="head" /></div>
+    <div ref="list" class="dl-list" role="log" :aria-label="title">
+      <p v-if="!entries.length" class="dl-empty">{{ empty }}</p>
+      <template v-for="e in entries" :key="e.id">
+        <div v-if="e.sep" class="dl-sep">{{ utc(e.slot) }} · {{ e.mode }}</div>
+        <div v-else class="dl-row" :class="{ cq: e.cq, fresh: e.fresh, ap: e.ap && e.ap !== 9, rescue: e.ap === 9 }"
+          @click="emit('pick', e)">
+          <span class="n">{{ e.snr }}</span>
+          <span class="n dt">{{ e.dt.toFixed(1) }}</span>
+          <span class="n">{{ Math.round(e.freq) }}</span>
+          <span class="msg">{{ e.msg }}</span>
+        </div>
+      </template>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.dl { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.dl-head { display: flex; justify-content: space-between; gap: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600;
+  color: var(--bs-secondary-color); background: var(--rf-panel); border-bottom: 1px solid var(--bs-border-color);
+  white-space: nowrap; }
+.dl-list { flex: 1; min-height: 0; overflow-y: auto; font: 11.5px/1.35 var(--bs-font-monospace); }
+.dl-empty { margin: 0; padding: 10px 8px; color: var(--bs-secondary-color); font: 12px/1.4 var(--bs-body-font-family); }
+.dl-sep { display: flex; align-items: center; gap: 6px; padding: 3px 8px 1px; color: var(--bs-secondary-color); font-size: 10.5px; }
+.dl-sep::after { content: ""; flex: 1; border-top: 1px solid var(--bs-border-color); }
+.dl-row { display: grid; grid-template-columns: 3ch 4ch minmax(0, 1fr); gap: 0 .8ch; padding: 1px 8px; cursor: pointer; }
+.dl-row .n { text-align: right; font-variant-numeric: tabular-nums; }
+.dl-row .dt { display: none; }
+.dl-row .msg { overflow-wrap: anywhere; }
+.dl-row.cq { background: rgba(60, 207, 110, 0.13); }
+.dl-row.cq .msg { color: var(--rf-cq); }
+.dl-row.ap .msg::after { content: " a"; color: var(--bs-secondary-color); }
+.dl-row.rescue .msg::after { content: " r"; color: var(--bs-secondary-color); }
+.dl-row.fresh { animation: fresh 1.5s ease-out; }
+.dl-row:active { background: rgba(255, 176, 32, 0.25); }
+@keyframes fresh { from { background: rgba(255, 176, 32, 0.35); } }
+@media (min-width: 992px) {
+  .dl-list { font-size: 13px; }
+  .dl-row { grid-template-columns: 3ch 4ch 4.5ch minmax(0, 1fr); }
+  .dl-row .dt { display: block; }
+}
+</style>
