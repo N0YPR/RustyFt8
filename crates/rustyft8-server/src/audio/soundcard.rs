@@ -9,8 +9,12 @@
 //!
 //! The callback runs on a realtime audio thread, so it does the minimum - convert, resample and
 //! push to a queue - and [`SoundCardSource::next_chunk`] does the waiting on the caller's thread.
+//!
+//! [`SoundCardSink`] is the transmit side: it plays 12 kHz audio out of an output device (the
+//! rig's USB codec), converted to the device's own rate.
 
-use super::{AudioChunk, AudioError, AudioSource, Resampler};
+use super::{AudioChunk, AudioError, AudioSink, AudioSource, Resampler};
+use std::collections::VecDeque;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{mpsc, Arc, Mutex};
@@ -39,6 +43,17 @@ pub fn input_devices() -> Result<Vec<DeviceInfo>, AudioError> {
     let host = cpal::default_host();
     let default = host.default_input_device().and_then(|d| device_name(&d).ok());
     let devices = host.input_devices().map_err(|e| AudioError::Open(e.to_string()))?;
+    Ok(devices
+        .filter_map(|d| device_name(&d).ok())
+        .map(|name| DeviceInfo { is_default: Some(&name) == default.as_ref(), name })
+        .collect())
+}
+
+/// List the available output devices, for a UI to offer as the transmit audio device.
+pub fn output_devices() -> Result<Vec<DeviceInfo>, AudioError> {
+    let host = cpal::default_host();
+    let default = host.default_output_device().and_then(|d| device_name(&d).ok());
+    let devices = host.output_devices().map_err(|e| AudioError::Open(e.to_string()))?;
     Ok(devices
         .filter_map(|d| device_name(&d).ok())
         .map(|name| DeviceInfo { is_default: Some(&name) == default.as_ref(), name })
@@ -184,6 +199,131 @@ impl AudioSource for SoundCardSource {
 
     fn describe(&self) -> String {
         format!("sound card {:?} at {} Hz -> 12 kHz", self.device_name, self.input_rate)
+    }
+}
+
+/// Transmit audio out of a sound card.
+///
+/// The output stream runs from the moment the device is opened, playing silence when there is
+/// nothing to send, so a transmission starts without the delay of opening a stream. Audio is
+/// resampled from 12 kHz to the device's rate when [`play`](AudioSink::play) is called and
+/// queued; the realtime callback only copies samples out of the queue, writing the same value
+/// to every channel.
+pub struct SoundCardSink {
+    queue: Arc<Mutex<VecDeque<f32>>>,
+    _stream: cpal::Stream,
+    device_name: String,
+    output_rate: u32,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl SoundCardSink {
+    /// Open an output device by name, or the host default when `name` is `None`.
+    pub fn open(name: Option<&str>) -> Result<Self, AudioError> {
+        let host = cpal::default_host();
+        let device = match name {
+            Some(want) => host
+                .output_devices()
+                .map_err(|e| AudioError::Open(e.to_string()))?
+                .find(|d| device_name(d).map(|n| n == want).unwrap_or(false))
+                .ok_or_else(|| AudioError::Open(format!("no output device named {want:?}")))?,
+            None => host
+                .default_output_device()
+                .ok_or_else(|| AudioError::Open("no default output device".into()))?,
+        };
+        let device_name = device_name(&device).unwrap_or_else(|_| "<unnamed>".into());
+        let config = device
+            .default_output_config()
+            .map_err(|e| AudioError::Format(format!("{device_name}: {e}")))?;
+        let output_rate = config.sample_rate();
+        let channels = config.channels() as usize;
+        let sample_format = config.sample_format();
+        let stream_config: cpal::StreamConfig = config.into();
+
+        let queue: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let error = Arc::new(Mutex::new(None));
+        let err_cb = {
+            let error = error.clone();
+            move |e: cpal::Error| {
+                *error.lock().unwrap() = Some(e.to_string());
+            }
+        };
+        // Fill `frames` frames from the queue (silence once it runs dry), via `put(index, value)`.
+        let fill = {
+            let queue = queue.clone();
+            move |frames: usize, put: &mut dyn FnMut(usize, f32)| {
+                let mut q = queue.lock().unwrap();
+                for f in 0..frames {
+                    let v = q.pop_front().unwrap_or(0.0).clamp(-1.0, 1.0);
+                    for c in 0..channels {
+                        put(f * channels + c, v);
+                    }
+                }
+            }
+        };
+
+        let stream = match sample_format {
+            cpal::SampleFormat::F32 => device.build_output_stream(
+                stream_config,
+                move |data: &mut [f32], _: &_| fill(data.len() / channels, &mut |i, v| data[i] = v),
+                err_cb,
+                None,
+            ),
+            cpal::SampleFormat::I16 => device.build_output_stream(
+                stream_config,
+                move |data: &mut [i16], _: &_| {
+                    fill(data.len() / channels, &mut |i, v| data[i] = (v * 32767.0) as i16)
+                },
+                err_cb,
+                None,
+            ),
+            cpal::SampleFormat::U16 => device.build_output_stream(
+                stream_config,
+                move |data: &mut [u16], _: &_| {
+                    fill(data.len() / channels, &mut |i, v| data[i] = (v * 32767.0 + 32768.0) as u16)
+                },
+                err_cb,
+                None,
+            ),
+            other => {
+                return Err(AudioError::Format(format!("{device_name}: unsupported format {other:?}")))
+            }
+        }
+        .map_err(|e| AudioError::Open(format!("{device_name}: {e}")))?;
+        stream.play().map_err(|e| AudioError::Stream(format!("{device_name}: {e}")))?;
+        Ok(SoundCardSink { queue, _stream: stream, device_name, output_rate, error })
+    }
+
+    /// The device's own sample rate.
+    pub fn output_rate(&self) -> u32 {
+        self.output_rate
+    }
+}
+
+impl AudioSink for SoundCardSink {
+    fn play(&mut self, samples: Vec<f32>, _time: f64) -> Result<(), AudioError> {
+        if let Some(e) = self.error.lock().unwrap().take() {
+            return Err(AudioError::Stream(format!("{}: {e}", self.device_name)));
+        }
+        let mut r = Resampler::new(12_000.0, self.output_rate as f64);
+        let mut out = r.push(&samples);
+        out.extend(r.flush());
+        let mut q = self.queue.lock().unwrap();
+        q.clear();
+        q.extend(out);
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.queue.lock().unwrap().clear();
+    }
+
+    fn is_playing(&self) -> bool {
+        !self.queue.lock().unwrap().is_empty()
+    }
+
+    fn describe(&self) -> String {
+        format!("sound card {:?} at {} Hz", self.device_name, self.output_rate)
     }
 }
 

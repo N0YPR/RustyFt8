@@ -148,8 +148,37 @@ enum Cmd {
         #[arg(long, default_value_t = 4000.0)]
         freq_max: f32,
     },
-    /// List the sound-card input devices that `listen --source soundcard` can use.
+    /// List the sound-card devices: inputs for `listen --source soundcard`, outputs for `send --device`.
     Devices,
+    /// Transmit one FT8 message in the next suitable slot (experimental).
+    ///
+    /// By default the audio is written to a WAV file named after the slot, which `decode` reads:
+    /// the whole transmit path with no radio. With --device it is played out of that sound card
+    /// instead; there is no PTT control yet, so the radio must key on VOX. That is a real
+    /// transmission: be licensed, on a clear frequency, and start into a dummy load.
+    ///
+    /// Examples:
+    ///   rustyft8 send "CQ N0YPR DN70"
+    ///   rustyft8 send "K1ABC N0YPR -12" --freq 1234 --slot odd --wav-dir /tmp/tx
+    ///   rustyft8 send "CQ N0YPR DN70" --device "USB Audio CODEC" --level 0.3
+    Send {
+        message: String,
+        /// Audio frequency of tone 0, Hz
+        #[arg(long, default_value_t = 1500.0)]
+        freq: f32,
+        /// Which slots: even (:00/:30), odd (:15/:45) or next
+        #[arg(long, default_value = "next")]
+        slot: String,
+        /// Directory for the WAV file (when not using --device)
+        #[arg(long, default_value = ".")]
+        wav_dir: String,
+        /// Play out of this sound-card output ("default" for the system default) instead of writing a file
+        #[arg(long)]
+        device: Option<String>,
+        /// Output level, fraction of full scale; set it so the radio's ALC stays at zero
+        #[arg(long, default_value_t = 0.5)]
+        level: f32,
+    },
     /// Decode continuously from a live source, printing each decode as it is found.
     ///
     /// Examples:
@@ -362,19 +391,25 @@ fn main() {
             }
         }
         Cmd::Devices => {
-            match rustyft8_server::audio::soundcard::input_devices() {
-                Ok(list) if list.is_empty() => println!("no input devices found"),
-                Ok(list) => {
-                    println!("{} input device(s):", list.len());
-                    for d in list {
-                        println!("  {}{}", d.name, if d.is_default { "  (default)" } else { "" });
+            use rustyft8_server::audio::soundcard::{input_devices, output_devices};
+            for (what, list) in [("input", input_devices()), ("output", output_devices())] {
+                match list {
+                    Ok(list) if list.is_empty() => println!("no {what} devices found"),
+                    Ok(list) => {
+                        println!("{} {what} device(s):", list.len());
+                        for d in list {
+                            println!("  {}{}", d.name, if d.is_default { "  (default)" } else { "" });
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("cannot list {what} devices: {e}");
+                        std::process::exit(1);
                     }
                 }
-                Err(e) => {
-                    eprintln!("cannot list audio devices: {e}");
-                    std::process::exit(1);
-                }
             }
+        }
+        Cmd::Send { message, freq, slot, wav_dir, device, level } => {
+            send(&message, freq, &slot, &wav_dir, device.as_deref(), level);
         }
         Cmd::Listen { source, file, web, host, port, freq, device, channel, ft4, depth, clock, seconds } => {
             let opts = ListenOpts { file: file.as_deref(), web: web.as_deref() };
@@ -766,6 +801,94 @@ fn ft4_decoder(depth: i32) -> impl FnMut(AudioChunk, Option<&WebServer>) + Send 
                 server.send_decodes("FT4", buf_time, DecodeStage::Final, &list);
             }
             buf_time += SLOT as f64 / 12_000.0;
+        }
+    }
+}
+
+/// Transmit one message in the next suitable slot.
+fn send(message: &str, freq: f32, slot: &str, wav_dir: &str, device: Option<&str>, level: f32) {
+    use rustyft8_server::audio::{soundcard::SoundCardSink, AudioSink, WavSink};
+    use rustyft8_server::tx::{ft8_waveform, system_time, TxConfig, TxEvent, TxRequest, TxRunner, TxScheduler, Vox};
+
+    // Refuse a bad message or frequency before waiting for a slot.
+    if let Err(e) = ft8_waveform(message, freq) {
+        eprintln!("{e}");
+        std::process::exit(2);
+    }
+    let parity = match slot {
+        "even" => Some(0),
+        "odd" => Some(1),
+        "next" => None,
+        other => {
+            eprintln!("--slot must be even, odd or next (got {other})");
+            std::process::exit(2);
+        }
+    };
+    if !(0.0..=1.0).contains(&level) {
+        eprintln!("--level must be between 0 and 1");
+        std::process::exit(2);
+    }
+    let sink: Box<dyn AudioSink> = match device {
+        Some(name) => match SoundCardSink::open(if name == "default" { None } else { Some(name) }) {
+            Ok(s) => {
+                eprintln!("transmitting through {} (the radio must key on VOX)", s.describe());
+                Box::new(s)
+            }
+            Err(e) => {
+                eprintln!("{e}\nTry `rustyft8 devices` to see what is available.");
+                std::process::exit(1);
+            }
+        },
+        None => match WavSink::new(wav_dir, 15.0) {
+            Ok(s) => Box::new(s),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+    };
+
+    let request = TxRequest { message: message.to_uppercase(), freq };
+    let mut sent = false;
+    let source = move |slot_start: f64| {
+        let ok = parity.is_none_or(|p| ((slot_start / 15.0).floor() as i64 & 1) == p);
+        (!sent && ok).then(|| {
+            sent = true;
+            request.clone()
+        })
+    };
+    let cfg = TxConfig { level, ..TxConfig::default() };
+    let runner = TxRunner::spawn(TxScheduler::new(cfg, Box::new(source), sink, Box::new(Vox)), system_time);
+
+    let utc = |t: f64| rustyft8_server::audio::sink::utc_stamp(t)[7..].to_string();
+    match slot {
+        "next" => eprintln!("waiting for the next slot ..."),
+        _ => eprintln!("waiting for the next {slot} slot ..."),
+    }
+    loop {
+        match runner.next_event(std::time::Duration::from_secs(40)) {
+            Some(TxEvent::Keyed { slot_start, message, freq }) => {
+                eprintln!("{}  keyed: {message:?} at {freq} Hz", utc(slot_start))
+            }
+            Some(TxEvent::Started { late, .. }) if late > 0.0 => eprintln!("        audio started {late:.2} s late"),
+            Some(TxEvent::Started { .. }) => eprintln!("        audio started"),
+            Some(TxEvent::Finished { slot_start }) => {
+                eprintln!("        done, unkeyed");
+                if device.is_none() {
+                    let file = std::path::Path::new(wav_dir).join(format!("{}.wav", rustyft8_server::audio::sink::utc_stamp(slot_start)));
+                    println!("{}", file.display());
+                }
+                return;
+            }
+            Some(TxEvent::Halted { .. }) => return,
+            Some(TxEvent::Failed { error, .. }) => {
+                eprintln!("failed: {error}");
+                std::process::exit(1);
+            }
+            None => {
+                eprintln!("no transmission within 40 s; giving up");
+                std::process::exit(1);
+            }
         }
     }
 }

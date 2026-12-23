@@ -9,8 +9,9 @@ The [`rustyft8`](../rustyft8) crate decodes and encodes; this crate decides what
 it. Keeping them apart means the WSJT-X-verified code stays free of application concerns, async
 runtimes and wire formats.
 
-Today it contains audio input, the QSO automation, and an experimental websocket interface with
-a browser page. Station configuration and logging will live here too.
+Today it contains audio input and output, the QSO automation, an experimental transmit
+scheduler, and an experimental websocket interface for a browser UI. Station configuration
+and logging will live here too.
 
 ## `audio` - getting audio from the radio
 
@@ -142,6 +143,35 @@ rustyft8 listen --source file --file some_slot.wav --web 0.0.0.0:8080
 
 `--web` works with every `listen` source. The file is looped in real time from the next slot
 boundary, so decodes and the slot lines on the waterfall line up.
+
+## `tx` - transmitting (experimental)
+
+Turns "send this message in that slot" into keyed audio at the right moment:
+
+* `ft8_waveform` encodes a message (the WSJT-X-identical modulator in `rustyft8`) and refuses one
+  that would not go out as written: an over-long message would otherwise become truncated free text.
+* `TxScheduler` asks a `TxSource` what to send shortly before each slot. It keys PTT 0.2 s
+  before the audio, starts the audio 0.5 s into the slot as WSJT-X does (DT = 0), and unkeys
+  after it ends. A reply that is decided late still goes out, up to 1.5 s late, with the front
+  of the waveform cut so the rest stays aligned to the slot. It is a state machine advanced with
+  the current time, so it is tested with simulated time; `TxRunner` drives it from a real clock.
+* `Ptt` keys the radio. Only `Vox` (no control: the radio keys on audio) exists so far; CAT
+  (Icom CI-V, Hamlib `rigctld`) and serial RTS/DTR come next.
+* `AudioSink` is where the audio goes: `SoundCardSink` (the rig's USB codec), or `WavSink`, which
+  writes each transmission to a `YYMMDD_HHMMSS.wav` file that `rustyft8 decode` reads.
+
+Halting cuts the audio and unkeys at once, and dropping the scheduler or runner does the same,
+so an error or shutdown cannot leave the transmitter keyed.
+
+```sh
+rustyft8 send "CQ N0YPR DN70"                       # writes ./YYMMDD_HHMMSS.wav at the next slot
+rustyft8 decode 261223_141245.wav                   # ... and it decodes: 1234 Hz, DT 0.0
+rustyft8 send "CQ N0YPR DN70" --device "USB Audio CODEC" --level 0.3   # real RF, keyed by VOX
+```
+
+The scheduler is tested end to end: what it plays is put back into a slot of noisy audio and
+decoded by the real decoder, on time and with a late start. The QSO engine is not yet connected
+to it, and nothing has been transmitted through a radio yet.
 
 ## `qso` - QSO automation
 
