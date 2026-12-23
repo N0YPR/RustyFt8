@@ -12,6 +12,7 @@
 //! * [`waterfall`] - spectrum rows for a waterfall display.
 //! * `web` - the HTTP/websocket interface a browser UI talks to (feature `web`, experimental).
 //! * [`tx`] - transmitting: encoding, PTT and slot timing.
+//! * [`rig`] - radio control: PTT, frequency and mode via Hamlib's `rigctld`.
 //!
 //! Unlike the decoder, nothing here is verified against WSJT-X: its sequencing lives in GUI
 //! code that cannot be run headlessly. This crate is covered by scenario tests instead.
@@ -22,3 +23,4 @@ pub mod waterfall;
 #[cfg(feature = "web")]
 pub mod web;
 pub mod tx;
+pub mod rig;

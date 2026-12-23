@@ -155,8 +155,8 @@ Turns "send this message in that slot" into keyed audio at the right moment:
   after it ends. A reply that is decided late still goes out, up to 1.5 s late, with the front
   of the waveform cut so the rest stays aligned to the slot. It is a state machine advanced with
   the current time, so it is tested with simulated time; `TxRunner` drives it from a real clock.
-* `Ptt` keys the radio. Only `Vox` (no control: the radio keys on audio) exists so far; CAT
-  (Icom CI-V, Hamlib `rigctld`) and serial RTS/DTR come next.
+* `Ptt` keys the radio: `Vox` (no control: the radio keys on audio) or `rig::Rigctld` (below).
+  Direct Icom CI-V and serial RTS/DTR come next.
 * `AudioSink` is where the audio goes: `SoundCardSink` (the rig's USB codec), or `WavSink`, which
   writes each transmission to a `YYMMDD_HHMMSS.wav` file that `rustyft8 decode` reads.
 
@@ -166,12 +166,35 @@ so an error or shutdown cannot leave the transmitter keyed.
 ```sh
 rustyft8 send "CQ N0YPR DN70"                       # writes ./YYMMDD_HHMMSS.wav at the next slot
 rustyft8 decode 261223_141245.wav                   # ... and it decodes: 1234 Hz, DT 0.0
-rustyft8 send "CQ N0YPR DN70" --device "USB Audio CODEC" --level 0.3   # real RF, keyed by VOX
+rustyft8 send "CQ N0YPR DN70" --device "USB Audio CODEC" --rigctld localhost --level 0.3   # real RF
 ```
 
 The scheduler is tested end to end: what it plays is put back into a slot of noisy audio and
 decoded by the real decoder, on time and with a late start. The QSO engine is not yet connected
 to it, and nothing has been transmitted through a radio yet.
+
+## `rig` - radio control through Hamlib's rigctld
+
+Many operators already run [Hamlib](https://hamlib.github.io/)'s `rigctld` for their radio,
+sometimes shared with a logger. `rig::Rigctld` connects to it over TCP (port 4532 by default)
+for PTT, dial frequency and mode, so every radio Hamlib supports works without radio-specific
+code here.
+
+```sh
+rigctld -m 3085 -r /dev/ttyACM0 &               # e.g. an IC-705 on USB; `rigctl -l` lists models
+rustyft8 rig                                    # frequency, mode and PTT as rigctld reports them
+rustyft8 rig --freq 14074 --mode PKTUSB         # set them
+```
+
+* It uses Hamlib's extended response format, in which every reply ends in `RPRT <code>`, and
+  turns error codes into words ("command rejected by the radio", "radio is powered off", ...).
+* `PttMode::Data` sends `T 3` (data PTT) rather than `T 1`, for radios that take audio from the
+  rear or USB input only in data mode; WSJT-X offers the same choice.
+* A dropped connection is reopened and the command retried once, and a client that keyed the
+  radio unkeys it when dropped.
+
+Tested against a stand-in rigctld that speaks the protocol (`tests/rigctld_client.rs`); not yet
+against a real rigctld and radio.
 
 ## `qso` - QSO automation
 

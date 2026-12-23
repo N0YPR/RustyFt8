@@ -154,13 +154,13 @@ enum Cmd {
     ///
     /// By default the audio is written to a WAV file named after the slot, which `decode` reads:
     /// the whole transmit path with no radio. With --device it is played out of that sound card
-    /// instead; there is no PTT control yet, so the radio must key on VOX. That is a real
-    /// transmission: be licensed, on a clear frequency, and start into a dummy load.
+    /// instead, keyed through Hamlib's rigctld with --rigctld, or by the radio's VOX without it.
+    /// That is a real transmission: be licensed, on a clear frequency, and start into a dummy load.
     ///
     /// Examples:
     ///   rustyft8 send "CQ N0YPR DN70"
     ///   rustyft8 send "K1ABC N0YPR -12" --freq 1234 --slot odd --wav-dir /tmp/tx
-    ///   rustyft8 send "CQ N0YPR DN70" --device "USB Audio CODEC" --level 0.3
+    ///   rustyft8 send "CQ N0YPR DN70" --device "USB Audio CODEC" --rigctld localhost --level 0.3
     Send {
         message: String,
         /// Audio frequency of tone 0, Hz
@@ -178,6 +178,28 @@ enum Cmd {
         /// Output level, fraction of full scale; set it so the radio's ALC stays at zero
         #[arg(long, default_value_t = 0.5)]
         level: f32,
+        /// Key the radio through Hamlib's rigctld at HOST[:PORT] (port 4532 by default)
+        #[arg(long)]
+        rigctld: Option<String>,
+        /// With --rigctld: use data PTT (T 3), so the radio takes audio from its rear/USB input
+        #[arg(long)]
+        data_ptt: bool,
+    },
+    /// Show what Hamlib's rigctld reports for the radio, and optionally set its frequency or mode.
+    ///
+    /// Examples:
+    ///   rustyft8 rig
+    ///   rustyft8 rig --rigctld pi.local:4532 --freq 14074 --mode PKTUSB
+    Rig {
+        /// rigctld at HOST[:PORT]
+        #[arg(long, default_value = "127.0.0.1")]
+        rigctld: String,
+        /// Set the dial frequency, kHz
+        #[arg(long)]
+        freq: Option<f64>,
+        /// Set the mode, e.g. USB or PKTUSB
+        #[arg(long)]
+        mode: Option<String>,
     },
     /// Decode continuously from a live source, printing each decode as it is found.
     ///
@@ -408,9 +430,10 @@ fn main() {
                 }
             }
         }
-        Cmd::Send { message, freq, slot, wav_dir, device, level } => {
-            send(&message, freq, &slot, &wav_dir, device.as_deref(), level);
+        Cmd::Send { message, freq, slot, wav_dir, device, level, rigctld, data_ptt } => {
+            send(&message, freq, &slot, &wav_dir, device.as_deref(), level, rigctld.as_deref(), data_ptt);
         }
+        Cmd::Rig { rigctld, freq, mode } => rig(&rigctld, freq, mode.as_deref()),
         Cmd::Listen { source, file, web, host, port, freq, device, channel, ft4, depth, clock, seconds } => {
             let opts = ListenOpts { file: file.as_deref(), web: web.as_deref() };
             listen(&source, &host, port, freq, device.as_deref(), &channel, ft4, depth, &clock, seconds, opts);
@@ -805,10 +828,63 @@ fn ft4_decoder(depth: i32) -> impl FnMut(AudioChunk, Option<&WebServer>) + Send 
     }
 }
 
+/// `host` or `host:port`, with rigctld's default port when none is given.
+fn rigctld_addr(s: &str) -> String {
+    if s.contains(':') {
+        s.to_string()
+    } else {
+        format!("{s}:{}", rustyft8_server::rig::rigctld::DEFAULT_PORT)
+    }
+}
+
+fn open_rigctld(addr: &str) -> rustyft8_server::rig::Rigctld {
+    let addr = rigctld_addr(addr);
+    match rustyft8_server::rig::Rigctld::connect(&addr, std::time::Duration::from_secs(3)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}\nIs rigctld running? e.g. `rigctld -m <model> -r <serial port>`; `rigctl -l` lists models.");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Show (and optionally set) the radio's frequency and mode through rigctld.
+fn rig(addr: &str, freq: Option<f64>, mode: Option<&str>) {
+    let mut r = open_rigctld(addr);
+    let fail = |e: rustyft8_server::rig::RigError| -> ! {
+        eprintln!("{e}");
+        std::process::exit(1);
+    };
+    if let Some(khz) = freq {
+        r.set_freq(khz * 1000.0).unwrap_or_else(|e| fail(e));
+    }
+    if let Some(m) = mode {
+        r.set_mode(m, 0).unwrap_or_else(|e| fail(e));
+    }
+    println!("rigctld:   {}", r.addr());
+    println!("frequency: {:.3} kHz", r.freq().unwrap_or_else(|e| fail(e)) / 1000.0);
+    match r.mode() {
+        Ok((m, pb)) => println!("mode:      {m} (passband {pb} Hz)"),
+        Err(e) => println!("mode:      unknown ({e})"),
+    }
+    println!("PTT:       {}", if r.ptt().unwrap_or_else(|e| fail(e)) { "transmitting" } else { "receiving" });
+}
+
 /// Transmit one message in the next suitable slot.
-fn send(message: &str, freq: f32, slot: &str, wav_dir: &str, device: Option<&str>, level: f32) {
+#[allow(clippy::too_many_arguments)]
+fn send(
+    message: &str,
+    freq: f32,
+    slot: &str,
+    wav_dir: &str,
+    device: Option<&str>,
+    level: f32,
+    rigctld: Option<&str>,
+    data_ptt: bool,
+) {
     use rustyft8_server::audio::{soundcard::SoundCardSink, AudioSink, WavSink};
-    use rustyft8_server::tx::{ft8_waveform, system_time, TxConfig, TxEvent, TxRequest, TxRunner, TxScheduler, Vox};
+    use rustyft8_server::rig::PttMode;
+    use rustyft8_server::tx::{ft8_waveform, system_time, Ptt, TxConfig, TxEvent, TxRequest, TxRunner, TxScheduler, Vox};
 
     // Refuse a bad message or frequency before waiting for a slot.
     if let Err(e) = ft8_waveform(message, freq) {
@@ -831,7 +907,7 @@ fn send(message: &str, freq: f32, slot: &str, wav_dir: &str, device: Option<&str
     let sink: Box<dyn AudioSink> = match device {
         Some(name) => match SoundCardSink::open(if name == "default" { None } else { Some(name) }) {
             Ok(s) => {
-                eprintln!("transmitting through {} (the radio must key on VOX)", s.describe());
+                eprintln!("transmitting through {}", s.describe());
                 Box::new(s)
             }
             Err(e) => {
@@ -857,8 +933,20 @@ fn send(message: &str, freq: f32, slot: &str, wav_dir: &str, device: Option<&str
             request.clone()
         })
     };
+    let ptt: Box<dyn Ptt> = match rigctld {
+        Some(addr) => {
+            let mode = if data_ptt { PttMode::Data } else { PttMode::Mic };
+            Box::new(open_rigctld(addr).with_ptt_mode(mode))
+        }
+        None if data_ptt => {
+            eprintln!("--data-ptt needs --rigctld");
+            std::process::exit(2);
+        }
+        None => Box::new(Vox),
+    };
+    eprintln!("PTT: {}", ptt.describe());
     let cfg = TxConfig { level, ..TxConfig::default() };
-    let runner = TxRunner::spawn(TxScheduler::new(cfg, Box::new(source), sink, Box::new(Vox)), system_time);
+    let runner = TxRunner::spawn(TxScheduler::new(cfg, Box::new(source), sink, ptt), system_time);
 
     let utc = |t: f64| rustyft8_server::audio::sink::utc_stamp(t)[7..].to_string();
     match slot {
