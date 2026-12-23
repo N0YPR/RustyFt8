@@ -32,6 +32,25 @@ fn frame(payload: &[u8], opcode: u8) -> Vec<u8> {
 /// A stand-in OpenWebRX server: handshake, config, then uncompressed audio frames.
 /// Returns the port and a receiver for the text commands the client sent.
 fn fake_owrx(center_hz: i64) -> (u16, std::sync::mpsc::Receiver<String>) {
+    fake_owrx_with(center_hz, None, None)
+}
+
+/// As [`fake_owrx`], optionally reporting the profile's bandwidth (`samp_rate`), and
+/// optionally switching to a profile with another centre after 20 audio frames, as happens
+/// when another user of the receiver changes band.
+fn fake_owrx_with(
+    center_hz: i64,
+    samp_rate: Option<i64>,
+    switch_to: Option<i64>,
+) -> (u16, std::sync::mpsc::Receiver<String>) {
+    let config = move |center: i64| match samp_rate {
+        Some(r) => format!(
+            r#"{{"type":"config","value":{{"center_freq":{center},"samp_rate":{r},"audio_compression":"none","start_mod":"usb"}}}}"#
+        ),
+        None => format!(
+            r#"{{"type":"config","value":{{"center_freq":{center},"audio_compression":"none","start_mod":"usb"}}}}"#
+        ),
+    };
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -82,13 +101,17 @@ fn fake_owrx(center_hz: i64) -> (u16, std::sync::mpsc::Receiver<String>) {
         // Handshake reply, then config announcing uncompressed audio and the profile centre.
         conn.write_all(&frame(b"CLIENT DE SERVER server=openwebrx version=1.2.106", 0x1)).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let cfg = format!(
-            r#"{{"type":"config","value":{{"center_freq":{center_hz},"audio_compression":"none","start_mod":"usb"}}}}"#
-        );
-        conn.write_all(&frame(cfg.as_bytes(), 0x1)).unwrap();
+        conn.write_all(&frame(config(center_hz).as_bytes(), 0x1)).unwrap();
 
         // Audio: opcode 0x02 then little-endian i16 samples of a 1 kHz tone.
         for seq in 0..60 {
+            if seq == 20 {
+                if let Some(c) = switch_to {
+                    if conn.write_all(&frame(config(c).as_bytes(), 0x1)).is_err() {
+                        return;
+                    }
+                }
+            }
             let mut body = vec![0x02u8];
             for i in 0..512 {
                 let t = (seq * 512 + i) as f64;
@@ -172,4 +195,90 @@ fn chunk_timestamps_are_contiguous() {
         let want = t0 + *offset as f64 / 12_000.0;
         assert!((t - want).abs() < 1e-9, "timestamp {t} should be {want}");
     }
+}
+
+/// Read the stand-in's audio (60 frames of 512 samples; a band switch comes after 20) and
+/// return the first error. Stops once the audio is all in: the stand-in keeps the socket open
+/// afterwards, so reading on would only wait for timeouts.
+fn run_until_error(src: &mut OpenWebRxSource) -> Option<String> {
+    let mut got = 0;
+    while got < 50 * 512 {
+        match src.next_chunk() {
+            Ok(Some(c)) => got += c.samples.len(),
+            Ok(None) => return None,
+            Err(e) => return Some(e.to_string()),
+        }
+    }
+    None
+}
+
+#[test]
+fn a_profile_that_does_not_cover_the_frequency_is_an_error() {
+    // The receiver is on its 20 m profile (13925-14425 kHz) but 40 m FT8 was asked for.
+    let (port, commands) = fake_owrx_with(14_175_000, Some(500_000), None);
+    let mut src = OpenWebRxSource::connect(OpenWebRxConfig {
+        host: "127.0.0.1".into(),
+        port,
+        freq_khz: 7074.0,
+        ..Default::default()
+    })
+    .expect("connect");
+    let err = run_until_error(&mut src).expect("an error, not silence");
+    assert!(err.contains("13925.0-14425.0 kHz") && err.contains("7074.0 kHz"), "{err}");
+    let sent = commands.try_iter().collect::<Vec<_>>().join("\n");
+    assert!(!sent.contains("offset_freq"), "must not tune outside the profile: {sent}");
+}
+
+#[test]
+fn a_frequency_inside_the_profile_tunes_normally() {
+    let (port, commands) = fake_owrx_with(14_175_000, Some(500_000), None);
+    let mut src = OpenWebRxSource::connect(OpenWebRxConfig {
+        host: "127.0.0.1".into(),
+        port,
+        freq_khz: 14074.0,
+        ..Default::default()
+    })
+    .expect("connect");
+    let mut n = 0;
+    while n < 12_000 {
+        match src.next_chunk() {
+            Ok(Some(c)) => n += c.samples.len(),
+            other => panic!("expected audio, got {other:?}"),
+        }
+    }
+    assert_eq!(src.profile_bandwidth_hz(), Some(500_000.0));
+    let sent = commands.try_iter().collect::<Vec<_>>().join("\n");
+    assert!(sent.contains(r#""offset_freq":-101000"#), "14074 on a 14175 kHz profile: {sent}");
+}
+
+#[test]
+fn switching_band_mid_stream_is_reported() {
+    // Starts on 40 m; another user then moves the receiver to 20 m.
+    let (port, _c) = fake_owrx_with(7_100_000, Some(500_000), Some(14_175_000));
+    let mut src = OpenWebRxSource::connect(OpenWebRxConfig {
+        host: "127.0.0.1".into(),
+        port,
+        freq_khz: 7074.0,
+        ..Default::default()
+    })
+    .expect("connect");
+    let err = run_until_error(&mut src).expect("the switch must be reported");
+    assert!(err.contains("someone may have switched it"), "{err}");
+}
+
+#[test]
+fn switching_to_another_profile_that_still_covers_it_retunes() {
+    // Two profiles that both cover 7074 kHz, with different centres: the offset must follow.
+    let (port, commands) = fake_owrx_with(7_100_000, Some(500_000), Some(7_150_000));
+    let mut src = OpenWebRxSource::connect(OpenWebRxConfig {
+        host: "127.0.0.1".into(),
+        port,
+        freq_khz: 7074.0,
+        ..Default::default()
+    })
+    .expect("connect");
+    assert!(run_until_error(&mut src).is_none(), "still covered: no error");
+    let sent = commands.try_iter().collect::<Vec<_>>().join("\n");
+    assert!(sent.contains(r#""offset_freq":-26000"#), "first tuning: {sent}");
+    assert!(sent.contains(r#""offset_freq":-76000"#), "re-tuned for the new centre: {sent}");
 }

@@ -28,6 +28,11 @@
 //! centre frequency**, not an absolute frequency. [`OpenWebRxSource`] reads the centre from the
 //! server's config and converts, so callers give an absolute frequency in kHz.
 //!
+//! The profile is shared by everyone on that receiver, and any of them can switch it to
+//! another band. The server then sends a new config; the client re-tunes for the new centre,
+//! and if the new profile does not cover the requested frequency it reports an error naming
+//! the band the receiver is now on, rather than carrying on with silence.
+//!
 //! # Being a good guest
 //!
 //! These are volunteer-run receivers with limited slots. Use one connection at a time and
@@ -84,8 +89,11 @@ pub struct OpenWebRxSource {
     config: OpenWebRxConfig,
     /// The running profile's centre frequency in Hz, learned from the server's config.
     center_hz: Option<f64>,
+    /// The running profile's bandwidth in Hz (its sample rate), when the server says.
+    samp_rate: Option<f64>,
     server_version: String,
-    tuned: bool,
+    /// The centre the current tuning was computed for.
+    tuned_for: Option<f64>,
 }
 
 impl OpenWebRxSource {
@@ -136,8 +144,9 @@ impl OpenWebRxSource {
             emitted: 0,
             config,
             center_hz: None,
+            samp_rate: None,
             server_version,
-            tuned: false,
+            tuned_for: None,
         })
     }
 
@@ -151,8 +160,13 @@ impl OpenWebRxSource {
         self.center_hz
     }
 
+    /// The running profile's bandwidth in Hz, if the server reported it.
+    pub fn profile_bandwidth_hz(&self) -> Option<f64> {
+        self.samp_rate
+    }
+
     /// Handle a JSON text message. The only ones we need are `config` (for the centre
-    /// frequency and compression) and errors.
+    /// frequency, bandwidth and compression) and errors.
     fn on_text(&mut self, text: &str) -> Result<(), AudioError> {
         if let Some(v) = json_str(text, "audio_compression") {
             self.compressed = v == "adpcm";
@@ -160,11 +174,31 @@ impl OpenWebRxSource {
         if let Some(c) = json_num(text, "center_freq") {
             self.center_hz = Some(c);
         }
-        // Tune once we know where the profile is centred.
-        if !self.tuned {
-            if let Some(center) = self.center_hz {
-                self.tuned = true;
-                let offset = (self.config.freq_khz * 1000.0 - center).round() as i64;
+        if let Some(r) = json_num(text, "samp_rate") {
+            self.samp_rate = Some(r);
+        }
+        // Tune once we know where the profile is centred, and again whenever someone switches
+        // the receiver to another profile.
+        if let Some(center) = self.center_hz {
+            if self.tuned_for != Some(center) {
+                self.tuned_for = Some(center);
+                let want = self.config.freq_khz * 1000.0;
+                if let Some(rate) = self.samp_rate {
+                    // The whole passband must fit inside the profile.
+                    let (lo, hi) = (center - rate / 2.0, center + rate / 2.0);
+                    if want + (self.config.low_cut as f64) < lo || want + (self.config.high_cut as f64) > hi {
+                        return Err(AudioError::Stream(format!(
+                            "the receiver is on a profile covering {:.1}-{:.1} kHz (centre {:.1} kHz), \
+                             which does not include {:.1} kHz; someone may have switched it to another band. \
+                             Pick a frequency in that range or another receiver",
+                            lo / 1000.0,
+                            hi / 1000.0,
+                            center / 1000.0,
+                            self.config.freq_khz
+                        )));
+                    }
+                }
+                let offset = (want - center).round() as i64;
                 let params = format!(
                     r#"{{"type":"dspcontrol","params":{{"mod":"{}","offset_freq":{},"low_cut":{},"high_cut":{},"squelch_level":-150}}}}"#,
                     self.config.mode, offset, self.config.low_cut, self.config.high_cut
@@ -638,8 +672,9 @@ mod tests {
             emitted: 0,
             config: OpenWebRxConfig::default(),
             center_hz: None,
+            samp_rate: None,
             server_version: "test".into(),
-            tuned: false,
+            tuned_for: None,
         }
     }
 }
