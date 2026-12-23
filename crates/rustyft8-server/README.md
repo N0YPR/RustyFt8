@@ -123,10 +123,9 @@ Server to client:
 | Message | Frame | Content |
 |---|---|---|
 | `hello` | text | `{"type":"hello","protocol":1}`, sent first |
-| `state` | text | everything about the station in one message: `rx`, `tx` (Hz), `tx_enable`, `hold_tx`, `transmitting`, `tone`, `atu_tuning`, `dial` (the radio's frequency in Hz, or null) and `rig_control` (whether `set_dial` and `atu_tune` work), `can_transmit`, and `qso` (own call/grid, `progress`, `partner`, `calling_cq`, `messages` Tx1..Tx6, `tx_number`, `parity`, `raw`; null when the server cannot transmit). On connect, on any change, and in reply to `get_state` |
-| `tx` | text | a transmission's progress: `event` = `keyed`, `started` (with `late`), `finished`, `halted` or `failed` (with `error`); `slot`, `msg`, `freq` |
+| `state` | text | everything about the station in one message: `rx`, `tx` (Hz), `tx_enable`, `hold_tx`, `transmitting`, `tx_msg` (the message going out), `tone`, `atu_tuning`, `dial` (the radio's frequency in Hz, or null) and `rig_control` (whether `set_dial` and `atu_tune` work), `can_transmit`, and `qso` (own call/grid, `progress`, `partner`, `calling_cq`, `messages` Tx1..Tx6, `tx_number`, `parity`, `raw`; null when the server cannot transmit). On connect, on any change, and in reply to `get_state` |
 | `logged` | text | a completed QSO: `call`, `grid`, `rpt_sent`, `rpt_rcvd`, `freq`, `my_grid`, `start`, `end` |
-| `error` | text | to the client whose request failed: `{"type":"error","request":"transmit","message":"..."}` |
+| `error` | text | to the client whose request failed: `{"type":"error","request":"transmit","message":"..."}`; and to every client when a transmission fails (PTT refused, audio gone), with `"request":"tx"` |
 | waterfall row | binary, type byte 1 | 20-byte header (time, start Hz, bin Hz) then one byte per bin; layout in `WaterfallRow::encode` |
 | `decodes` | text | one per decoder pass that found something: `{"type":"decodes","mode":"FT8","slot":…,"stage":"early","decodes":[{"snr":-12,"dt":0.3,"freq":1234.0,"msg":"CQ K1ABC FN42","ap":0}]}` |
 

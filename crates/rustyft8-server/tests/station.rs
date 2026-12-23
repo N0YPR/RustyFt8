@@ -330,22 +330,20 @@ fn halt_cuts_the_transmission_and_unkeys_at_once() {
     st.transmit(raw("CQ N0YPR DN70", SlotChoice::Next, true)).unwrap();
     st.enable_tx(true);
 
-    let wait = |what: &str| {
+    // Wait for the state to say transmitting is `want`.
+    let wait = |want: bool| {
         let t0 = Instant::now();
-        loop {
-            let seen = rec.events.lock().unwrap().iter().any(|e| matches!(e, StationEvent::Tx(t) if t.event == what));
-            if seen {
-                return;
-            }
-            assert!(t0.elapsed() < Duration::from_secs(3), "no {what} event");
+        while st.state().transmitting != want {
+            assert!(t0.elapsed() < Duration::from_secs(3), "transmitting never became {want}");
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    wait("started");
-    assert!(st.transmitting());
+    wait(true);
+    assert_eq!(st.state().tx_msg.as_deref(), Some("CQ N0YPR DN70"), "the state says what is going out");
     st.halt();
-    wait("halted");
-    assert!(!st.transmitting() && !st.tx_enabled());
+    wait(false);
+    assert!(!st.tx_enabled());
+    assert_eq!(st.state().tx_msg, None);
     assert_eq!(rec.ptt.lock().unwrap().last(), Some(&false), "unkeyed");
     assert_eq!(st.qso_state().raw, None, "the repeating message is dropped");
     // The state reported `transmitting` going on with keying and off with the halt.
@@ -355,7 +353,7 @@ fn halt_cuts_the_transmission_and_unkeys_at_once() {
     assert_eq!(tx, vec![false, true, false]);
 
     // A tone: on, reported in the state (and as transmitting), then off - and only there.
-    let tx_events = |rec: &Rec| rec.events.lock().unwrap().iter().filter(|e| matches!(e, StationEvent::Tx(_))).count();
+    let tx_events = |rec: &Rec| rec.events.lock().unwrap().iter().filter(|e| !matches!(e, StationEvent::State(_))).count();
     let before = tx_events(&rec);
     let tone = |want: bool| {
         let t0 = Instant::now();
@@ -367,10 +365,11 @@ fn halt_cuts_the_transmission_and_unkeys_at_once() {
     st.tone(true).unwrap();
     tone(true);
     assert!(st.transmitting());
+    assert_eq!(st.state().tx_msg, None, "a tone is not a message");
     assert_eq!(rec.ptt.lock().unwrap().last(), Some(&true));
     st.tone(false).unwrap();
     tone(false);
-    assert_eq!(tx_events(&rec), before, "a tone sends no tx events: the state says it all");
+    assert_eq!(tx_events(&rec), before, "a tone is reported only in the state");
     assert!(!st.transmitting());
     assert_eq!(rec.ptt.lock().unwrap().last(), Some(&false));
 }
@@ -461,4 +460,44 @@ fn the_websocket_drives_the_station() {
     let r = next(&mut ws);
     assert_eq!((r["type"].as_str(), r["request"].as_str()), (Some("error"), Some("set_dial")));
     assert!(r["message"].as_str().unwrap().contains("--rigctld"));
+}
+
+#[test]
+fn a_failed_transmission_is_reported_with_its_reason() {
+    use rustyft8_server::tx::{system_time, TxRunner};
+    use std::time::{Duration, Instant};
+    struct Refuses;
+    impl Ptt for Refuses {
+        fn set(&mut self, on: bool) -> Result<(), PttError> {
+            if on { Err(PttError("radio not answering".into())) } else { Ok(()) }
+        }
+        fn describe(&self) -> String {
+            "refuses".into()
+        }
+    }
+    let rec = Rec::default();
+    let shift = (EVEN - 0.25) - system_time();
+    let ev = rec.events.clone();
+    let cfg = QsoConfig { my_call: "N0YPR".into(), my_grid: "DN70".into(), ..QsoConfig::default() };
+    let st = Station::new(cfg, move |e| ev.lock().unwrap().push(e), move || system_time() + shift).unwrap();
+    let sched = TxScheduler::new(TxConfig::default(), st.source(), Box::new(Sink(rec.clone())), Box::new(Refuses));
+    st.attach_runner(TxRunner::spawn(sched, move || system_time() + shift));
+    st.transmit(raw("CQ N0YPR DN70", SlotChoice::Next, false)).unwrap();
+    st.enable_tx(true);
+
+    let t0 = Instant::now();
+    let reason = loop {
+        let found = rec.events.lock().unwrap().iter().find_map(|e| match e {
+            StationEvent::TxFailed(r) => Some(r.clone()),
+            _ => None,
+        });
+        if let Some(r) = found {
+            break r;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(3), "no failure reported");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(reason.contains("radio not answering"), "{reason}");
+    assert!(!st.state().transmitting && st.state().tx_msg.is_none(), "nothing on the air");
+    assert!(rec.played.lock().unwrap().is_empty());
 }

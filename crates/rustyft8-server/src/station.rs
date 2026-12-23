@@ -73,23 +73,6 @@ pub struct QsoState {
     pub raw: Option<String>,
 }
 
-/// One transmission's progress, for a UI.
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "web", derive(serde::Serialize))]
-pub struct TxStatus {
-    /// `keyed`, `started`, `finished`, `halted` or `failed`. A tone shows only in the
-    /// state, unless it fails.
-    pub event: &'static str,
-    pub slot: f64,
-    #[cfg_attr(feature = "web", serde(rename = "msg"))]
-    pub message: Option<String>,
-    pub freq: Option<f32>,
-    /// Seconds the audio started after its nominal time (`started` only).
-    pub late: Option<f64>,
-    /// Why (`failed` only).
-    pub error: Option<String>,
-}
-
 /// Everything about the station a UI shows, in one piece.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "web", derive(serde::Serialize))]
@@ -105,6 +88,8 @@ pub struct StationState {
     pub hold_tx: bool,
     /// Keyed now by this server (from keying PTT until it is released), a tone included.
     pub transmitting: bool,
+    /// The message going out now; `None` when not transmitting, or sending a tone.
+    pub tx_msg: Option<String>,
     /// Sending a steady tone for setting drive level ([`Station::tone`]).
     pub tone: bool,
     /// The radio is running its own antenna-tuner cycle ([`Station::atu_tune`]).
@@ -124,8 +109,9 @@ pub enum StationEvent {
     /// Something in the station's state changed: the frequencies (set by a UI, or the engine
     /// moving TX), Enable TX, transmitting, or the QSO.
     State(StationState),
-    /// A transmission keyed, started, finished, was halted or failed.
-    Tx(TxStatus),
+    /// A transmission (or tone) could not be made, or failed part way; the reason. Everything
+    /// else about transmitting is in the state.
+    TxFailed(String),
     /// A QSO was completed and should be logged.
     Logged(QsoRecord),
 }
@@ -557,39 +543,27 @@ impl Station {
         .0
     }
 
+    /// What the transmitter did: a change of state, except a failure, whose reason is told.
     fn on_tx_event(&self, ev: TxEvent) {
-        let (status, state) = {
+        let (failed, state) = {
             let mut i = self.inner.lock().unwrap();
-            let cur = i.current.clone();
-            let (msg, freq) = match &cur {
-                Some((_, m, f)) => (Some(m.clone()), Some(*f)),
-                None => (None, None),
-            };
-            // A tone shows only in the state (`tone`, `transmitting`), as no event says more.
-            let status = match ev {
+            let failed = match ev {
                 TxEvent::Keyed { slot_start, message, freq } => {
-                    i.current = Some((slot_start, message.clone(), freq));
-                    Some(TxStatus { event: "keyed", slot: slot_start, message: Some(message), freq: Some(freq), late: None, error: None })
+                    i.current = Some((slot_start, message, freq));
+                    None
                 }
-                TxEvent::Started { slot_start, late } => {
-                    Some(TxStatus { event: "started", slot: slot_start, message: msg, freq, late: Some(late), error: None })
-                }
-                TxEvent::Finished { slot_start } => {
+                TxEvent::Started { .. } => None,
+                TxEvent::Finished { .. } | TxEvent::Halted { .. } => {
                     i.current = None;
-                    Some(TxStatus { event: "finished", slot: slot_start, message: msg, freq, late: None, error: None })
+                    None
                 }
-                TxEvent::Halted { slot_start } => {
-                    i.current = None;
-                    Some(TxStatus { event: "halted", slot: slot_start, message: msg, freq, late: None, error: None })
-                }
-                TxEvent::Failed { slot_start, error } => {
-                    // A tone that could not start fails here too: its reason must be told.
+                TxEvent::Failed { error, .. } => {
                     i.current = None;
                     i.tone = false;
-                    Some(TxStatus { event: "failed", slot: slot_start, message: msg, freq, late: None, error: Some(error) })
+                    Some(error)
                 }
                 TxEvent::ToneStarted { freq } => {
-                    i.current = Some(((self.clock)(), "TONE".into(), freq));
+                    i.current = Some(((self.clock)(), String::new(), freq));
                     i.tone = true;
                     None
                 }
@@ -599,10 +573,10 @@ impl Station {
                     None
                 }
             };
-            (status, changed(&mut i)) // `transmitting` and `tone` may have changed
+            (failed, changed(&mut i))
         };
-        if let Some(s) = status {
-            (self.emit)(StationEvent::Tx(s));
+        if let Some(e) = failed {
+            (self.emit)(StationEvent::TxFailed(e));
         }
         if let Some(st) = state {
             (self.emit)(StationEvent::State(st));
@@ -636,6 +610,7 @@ fn station_state(i: &Inner) -> StationState {
         tx_enable: i.enabled,
         hold_tx: i.engine.config().hold_tx_freq,
         transmitting: i.current.is_some(),
+        tx_msg: i.current.as_ref().filter(|_| !i.tone).map(|c| c.1.clone()),
         tone: i.tone,
         atu_tuning: i.atu_tuning,
         dial: i.dial,
@@ -674,19 +649,5 @@ fn qso_state(i: &Inner) -> QsoState {
         tx_number: e.current_tx(),
         parity: if e.tx_parity() == 0 { "even" } else { "odd" },
         raw: i.raw.as_ref().map(|r| r.message.clone()),
-    }
-}
-
-/// For a log line or a UI: `"halted"`, `"keyed"`, ...
-impl std::fmt::Display for TxStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.event)?;
-        if let Some(m) = &self.message {
-            write!(f, " {m:?}")?;
-        }
-        if let Some(e) = &self.error {
-            write!(f, ": {e}")?;
-        }
-        Ok(())
     }
 }

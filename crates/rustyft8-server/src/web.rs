@@ -21,13 +21,14 @@
 //!   client whenever any of it changes (whoever changed it), and in reply to `get_state`:
 //!
 //!   ```json
-//!   {"type":"state","rx":1500,"tx":1500,"tx_enable":false,"hold_tx":false,"transmitting":false,
+//!   {"type":"state","rx":1500,"tx":1500,"tx_enable":false,"hold_tx":false,"transmitting":false,"tx_msg":null,
 //!    "tone":false,"atu_tuning":false,"dial":14074000,"rig_control":true,
 //!    "can_transmit":true,"qso":{"my_call":"N0YPR",...}}
 //!   ```
 //!
 //!   `rx`/`tx` are the audio frequencies in Hz; `tx_enable` is the Enable TX switch; `hold_tx`
-//!   keeps TX where it is when a station is answered (RX still moves onto it); `tone` is true
+//!   keeps TX where it is when a station is answered (RX still moves onto it); `transmitting`
+//!   is true from keying to unkeying, and `tx_msg` is the message going out; `tone` is true
 //!   while a drive-level tone is going out (`transmitting` is too); `atu_tuning` while the
 //!   radio runs its own tuner cycle; `dial` is the
 //!   radio's dial frequency in Hz (null if unknown), kept up to date from rig control, and
@@ -50,11 +51,11 @@
 //!   the slot), `final` (~14.4 s; only decodes not already sent) or `rescue`. `freq` is tone 0
 //!   in Hz, and `ap` is the a-priori type, 0 for a plain decode (9 marks a rescue decode).
 //!
-//! * `tx` (text): a transmission's progress, `event` being `keyed`, `started`, `finished`,
-//!   `halted` or `failed`, with `slot`, `msg`, `freq`, and `late` (s) or `error`.
 //! * `logged` (text): a completed QSO: `call`, `grid`, `rpt_sent`, `rpt_rcvd`, `freq`,
 //!   `my_grid`, `start`, `end`.
-//! * `error` (text), to the client whose request failed: `{"type":"error","request":"transmit","message":"..."}`.
+//! * `error` (text): to the client whose request failed,
+//!   `{"type":"error","request":"transmit","message":"..."}`; and to every client when a
+//!   transmission fails (PTT refused, audio device gone), with `"request":"tx"`.
 //!
 //! Client to server:
 //!
@@ -77,7 +78,7 @@
 //! * `tone`: `{"type":"tone","on":true}` - for setting the drive level (WSJT-X's Tune): key
 //!   now and send a steady tone at the TX frequency until `"on":false`, `halt`, or a 60 s
 //!   limit. Independent of Enable TX; cuts short a transmission in progress. `tone` in `state`
-//!   shows it (a `tx` `failed` event says why if it could not start).
+//!   shows it (an `error` says why if it could not start).
 //! * `atu_tune`: `{"type":"atu_tune"}` - start the radio's own antenna-tuner cycle through rig
 //!   control; the radio keys and stops by itself, `atu_tuning` in `state` meanwhile. Answered
 //!   with `error` if the radio cannot, or while transmitting.
@@ -251,12 +252,12 @@ impl Catchup {
     fn state_msg(&self) -> Utf8Bytes {
         match &self.station {
             Some(s) => tagged("state", serde_json::json!({
-                "rx": s.rx, "tx": s.tx, "tx_enable": s.tx_enable, "hold_tx": s.hold_tx, "transmitting": s.transmitting,
+                "rx": s.rx, "tx": s.tx, "tx_enable": s.tx_enable, "hold_tx": s.hold_tx, "transmitting": s.transmitting, "tx_msg": s.tx_msg,
                 "tone": s.tone, "atu_tuning": s.atu_tuning, "dial": s.dial, "rig_control": s.rig_control,
                 "can_transmit": true, "qso": s.qso,
             })),
             None => tagged("state", serde_json::json!({
-                "rx": self.freqs.rx, "tx": self.freqs.tx, "tx_enable": false, "hold_tx": false, "transmitting": false,
+                "rx": self.freqs.rx, "tx": self.freqs.tx, "tx_enable": false, "hold_tx": false, "transmitting": false, "tx_msg": null,
                 "tone": false, "atu_tuning": false, "dial": null, "rig_control": false,
                 "can_transmit": false, "qso": null,
             })),
@@ -471,7 +472,7 @@ impl WebServer {
                 c.station = Some(s.clone());
                 let _ = sh.tx.send(Message::Text(c.state_msg()));
             }
-            StationEvent::Tx(t) => sh.broadcast(tagged("tx", t), |_, _| {}),
+            StationEvent::TxFailed(e) => sh.broadcast(error_msg("tx", e), |_, _| {}),
             StationEvent::Logged(r) => sh.broadcast(tagged("logged", r), |_, _| {}),
         }
     }
