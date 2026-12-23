@@ -21,11 +21,12 @@
 //!   client whenever any of it changes (whoever changed it), and in reply to `get_state`:
 //!
 //!   ```json
-//!   {"type":"state","rx":1500,"tx":1500,"tx_enable":false,"transmitting":false,
+//!   {"type":"state","rx":1500,"tx":1500,"tx_enable":false,"hold_tx":false,"transmitting":false,
 //!    "can_transmit":true,"qso":{"my_call":"N0YPR","progress":"calling",...}}
 //!   ```
 //!
-//!   `rx`/`tx` are the audio frequencies in Hz; `tx_enable` is the Enable TX switch;
+//!   `rx`/`tx` are the audio frequencies in Hz; `tx_enable` is the Enable TX switch; `hold_tx`
+//!   keeps TX where it is when a station is answered (RX still moves onto it);
 //!   `transmitting` is true from keying to unkeying; `can_transmit` is false when this server
 //!   cannot transmit (no callsign or transmit audio configured), and then `qso` is null.
 //!   `qso` holds own call and grid, `progress` (`calling`, `replying`, `report`,
@@ -66,6 +67,8 @@
 //!   - a decode, as received, to answer; the QSO engine takes over and Enable TX goes on.
 //! * `call_cq`: `{"type":"call_cq","slot":"next"}` - call CQ (Enable TX on).
 //! * `set_tx_msg`: `{"type":"set_tx_msg","n":3}` - queue Tx1..Tx6 next.
+//! * `set_hold_tx`: `{"type":"set_hold_tx","on":true}` - Hold TX frequency, as WSJT-X's
+//!   "Hold Tx Freq": answering a station moves RX onto it but TX stays put.
 //! * `abort`: forget the current QSO, Enable TX off.
 //! * `get_state`: answered with `state`, to the asking client only.
 //!
@@ -180,6 +183,7 @@ enum ClientMsg {
     Answer { slot: f64, snr: i32, dt: f32, freq: f32, msg: String },
     CallCq { slot: Option<String> },
     SetTxMsg { n: u8 },
+    SetHoldTx { on: bool },
     Abort,
 }
 
@@ -230,11 +234,11 @@ impl Catchup {
     fn state_msg(&self) -> Utf8Bytes {
         match &self.station {
             Some(s) => tagged("state", serde_json::json!({
-                "rx": s.rx, "tx": s.tx, "tx_enable": s.tx_enable, "transmitting": s.transmitting,
+                "rx": s.rx, "tx": s.tx, "tx_enable": s.tx_enable, "hold_tx": s.hold_tx, "transmitting": s.transmitting,
                 "can_transmit": true, "qso": s.qso,
             })),
             None => tagged("state", serde_json::json!({
-                "rx": self.freqs.rx, "tx": self.freqs.tx, "tx_enable": false, "transmitting": false,
+                "rx": self.freqs.rx, "tx": self.freqs.tx, "tx_enable": false, "hold_tx": false, "transmitting": false,
                 "can_transmit": false, "qso": null,
             })),
         }
@@ -301,6 +305,7 @@ impl Shared {
                 s.set_tx_number(n);
                 Ok(())
             }),
+            ClientMsg::SetHoldTx { on } => need("set_hold_tx").map(|s| s.set_hold_tx(on)),
             ClientMsg::Abort => need("abort").map(|s| s.abort()),
         };
         r.err().unwrap_or_default()

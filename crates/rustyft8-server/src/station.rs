@@ -98,6 +98,9 @@ pub struct StationState {
     pub tx: u32,
     /// The Enable TX switch.
     pub tx_enable: bool,
+    /// Hold TX frequency: answering a station moves RX onto it but leaves TX where it is
+    /// (WSJT-X's "Hold Tx Freq").
+    pub hold_tx: bool,
     /// Keyed now (from keying PTT until it is released).
     pub transmitting: bool,
     pub qso: QsoState,
@@ -311,6 +314,12 @@ impl Station {
         });
     }
 
+    /// Hold the TX frequency (WSJT-X's "Hold Tx Freq"): answering a station moves RX onto it
+    /// but TX stays where it is. Off, TX follows the station answered.
+    pub fn set_hold_tx(&self, on: bool) {
+        self.with(|i| i.engine.config_mut().hold_tx_freq = on);
+    }
+
     /// Queue Tx1..Tx6 next, as WSJT-X's Tx buttons do.
     pub fn set_tx_number(&self, n: u8) {
         self.with(|i| i.engine.set_tx_number(n));
@@ -477,6 +486,7 @@ fn station_state(i: &Inner) -> StationState {
         rx: i.freqs.0,
         tx: i.freqs.1,
         tx_enable: i.enabled,
+        hold_tx: i.engine.config().hold_tx_freq,
         transmitting: i.current.is_some(),
         qso: qso_state(i),
     }

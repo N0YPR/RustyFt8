@@ -168,6 +168,23 @@ fn answering_a_cq_queues_tx1_in_the_other_slots() {
 }
 
 #[test]
+fn hold_tx_keeps_tx_where_it_is_when_answering() {
+    let rec = Rec::default();
+    let st = station(&rec);
+    assert!(!st.state().hold_tx);
+    st.set_hold_tx(true);
+    assert!(st.state().hold_tx, "reported in the state");
+    let cq = Rx { text: "CQ K1ABC FN42".into(), snr: -5, dt: 0.1, freq: 1234.0, slot_start: EVEN };
+    st.answer(&cq);
+    let s = st.state();
+    assert_eq!((s.rx, s.tx), (1234, 1500), "RX moves onto the station, TX stays");
+    st.set_hold_tx(false);
+    st.abort();
+    st.answer(&cq);
+    assert_eq!(st.state().tx, 1234, "without hold, TX follows");
+}
+
+#[test]
 fn a_message_that_would_not_go_out_as_written_is_refused() {
     let rec = Rec::default();
     let st = station(&rec);
@@ -282,4 +299,8 @@ fn the_websocket_drives_the_station() {
 
     send(&mut ws, r#"{"type":"set_tx_msg","n":9}"#);
     assert_eq!(next(&mut ws)["type"], "error");
+
+    send(&mut ws, r#"{"type":"set_hold_tx","on":true}"#);
+    let r = next(&mut ws);
+    assert_eq!((r["type"].as_str(), r["hold_tx"].as_bool()), (Some("state"), Some(true)));
 }

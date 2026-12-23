@@ -266,6 +266,9 @@ enum Cmd {
         /// Transmit level, fraction of full scale; set it so the radio's ALC stays at zero
         #[arg(long, default_value_t = 0.5)]
         tx_level: f32,
+        /// Start with Hold TX frequency on: answering a station leaves TX where it is
+        #[arg(long)]
+        hold_tx: bool,
     },
     /// Print the 79 channel tones of a message.
     Tones { message: String },
@@ -457,9 +460,9 @@ fn main() {
         Cmd::Rig { rigctld, freq, mode } => rig(&rigctld, freq, mode.as_deref()),
         Cmd::Listen {
             source, file, web, host, port, freq, device, channel, ft4, depth, clock, seconds,
-            call, grid, tx_device, tx_wav, rigctld, data_ptt, tx_level,
+            call, grid, tx_device, tx_wav, rigctld, data_ptt, tx_level, hold_tx,
         } => {
-            let tx = call.map(|call| TxOpts { call, grid, device: tx_device, wav: tx_wav, rigctld, data_ptt, level: tx_level });
+            let tx = call.map(|call| TxOpts { call, grid, device: tx_device, wav: tx_wav, rigctld, data_ptt, level: tx_level, hold_tx });
             let opts = ListenOpts { file: file.as_deref(), web: web.as_deref(), tx };
             listen(&source, &host, port, freq, device.as_deref(), &channel, ft4, depth, &clock, seconds, opts);
         }
@@ -529,6 +532,7 @@ struct TxOpts {
     rigctld: Option<String>,
     data_ptt: bool,
     level: f32,
+    hold_tx: bool,
 }
 
 /// Set by Ctrl-C. The first one stops `listen`/`send` cleanly - halting any transmission and
@@ -582,7 +586,7 @@ fn start_station(t: TxOpts, server: &rustyft8_server::web::WebServer) -> rustyft
     eprintln!("transmit: {} as {}{}; PTT: {}", sink.describe(), t.call.to_uppercase(),
         if t.grid.is_empty() { String::new() } else { format!(" {}", t.grid.to_uppercase()) }, ptt.describe());
 
-    let cfg = QsoConfig { my_call: t.call.clone(), my_grid: t.grid.to_uppercase(), ..QsoConfig::default() };
+    let cfg = QsoConfig { my_call: t.call.clone(), my_grid: t.grid.to_uppercase(), hold_tx_freq: t.hold_tx, ..QsoConfig::default() };
     let w = server.clone();
     let station = Station::new(cfg, move |ev| w.station_event(&ev), system_time).unwrap_or_else(|e| die(e));
     server.attach_station(station.clone());
