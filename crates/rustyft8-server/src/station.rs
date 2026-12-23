@@ -77,8 +77,8 @@ pub struct QsoState {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "web", derive(serde::Serialize))]
 pub struct TxStatus {
-    /// `keyed`, `started`, `finished`, `halted` or `failed`; for a tone, `tone_started` and
-    /// `tone_stopped` (with the reason, `stopped`, `timeout` or `halted`, in `error`).
+    /// `keyed`, `started`, `finished`, `halted` or `failed`. A tone shows only in the
+    /// state, unless it fails.
     pub event: &'static str,
     pub slot: f64,
     #[cfg_attr(feature = "web", serde(rename = "msg"))]
@@ -565,43 +565,45 @@ impl Station {
                 Some((_, m, f)) => (Some(m.clone()), Some(*f)),
                 None => (None, None),
             };
+            // A tone shows only in the state (`tone`, `transmitting`), as no event says more.
             let status = match ev {
                 TxEvent::Keyed { slot_start, message, freq } => {
                     i.current = Some((slot_start, message.clone(), freq));
-                    TxStatus { event: "keyed", slot: slot_start, message: Some(message), freq: Some(freq), late: None, error: None }
+                    Some(TxStatus { event: "keyed", slot: slot_start, message: Some(message), freq: Some(freq), late: None, error: None })
                 }
                 TxEvent::Started { slot_start, late } => {
-                    TxStatus { event: "started", slot: slot_start, message: msg, freq, late: Some(late), error: None }
+                    Some(TxStatus { event: "started", slot: slot_start, message: msg, freq, late: Some(late), error: None })
                 }
                 TxEvent::Finished { slot_start } => {
                     i.current = None;
-                    TxStatus { event: "finished", slot: slot_start, message: msg, freq, late: None, error: None }
+                    Some(TxStatus { event: "finished", slot: slot_start, message: msg, freq, late: None, error: None })
                 }
                 TxEvent::Halted { slot_start } => {
                     i.current = None;
-                    TxStatus { event: "halted", slot: slot_start, message: msg, freq, late: None, error: None }
+                    Some(TxStatus { event: "halted", slot: slot_start, message: msg, freq, late: None, error: None })
                 }
                 TxEvent::Failed { slot_start, error } => {
+                    // A tone that could not start fails here too: its reason must be told.
                     i.current = None;
                     i.tone = false;
-                    TxStatus { event: "failed", slot: slot_start, message: msg, freq, late: None, error: Some(error) }
+                    Some(TxStatus { event: "failed", slot: slot_start, message: msg, freq, late: None, error: Some(error) })
                 }
                 TxEvent::ToneStarted { freq } => {
-                    let now = (self.clock)();
-                    i.current = Some((now, "TONE".into(), freq));
+                    i.current = Some(((self.clock)(), "TONE".into(), freq));
                     i.tone = true;
-                    TxStatus { event: "tone_started", slot: now, message: None, freq: Some(freq), late: None, error: None }
+                    None
                 }
-                TxEvent::ToneStopped { reason } => {
+                TxEvent::ToneStopped { .. } => {
                     i.current = None;
                     i.tone = false;
-                    let slot = cur.map(|c| c.0).unwrap_or_else(|| (self.clock)());
-                    TxStatus { event: "tone_stopped", slot, message: None, freq, late: None, error: Some(reason.to_string()) }
+                    None
                 }
             };
-            (status, changed(&mut i)) // `transmitting` may have changed
+            (status, changed(&mut i)) // `transmitting` and `tone` may have changed
         };
-        (self.emit)(StationEvent::Tx(status));
+        if let Some(s) = status {
+            (self.emit)(StationEvent::Tx(s));
+        }
         if let Some(st) = state {
             (self.emit)(StationEvent::State(st));
         }

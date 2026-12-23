@@ -77,7 +77,7 @@
 //! * `tone`: `{"type":"tone","on":true}` - for setting the drive level (WSJT-X's Tune): key
 //!   now and send a steady tone at the TX frequency until `"on":false`, `halt`, or a 60 s
 //!   limit. Independent of Enable TX; cuts short a transmission in progress. `tone` in `state`
-//!   shows it; `tx` events `tone_started` and `tone_stopped` (reason in `error`).
+//!   shows it (a `tx` `failed` event says why if it could not start).
 //! * `atu_tune`: `{"type":"atu_tune"}` - start the radio's own antenna-tuner cycle through rig
 //!   control; the radio keys and stops by itself, `atu_tuning` in `state` meanwhile. Answered
 //!   with `error` if the radio cannot, or while transmitting.

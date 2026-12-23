@@ -354,7 +354,9 @@ fn halt_cuts_the_transmission_and_unkeys_at_once() {
     tx.dedup();
     assert_eq!(tx, vec![false, true, false]);
 
-    // A tone: on, reported in the state (and as transmitting), then off.
+    // A tone: on, reported in the state (and as transmitting), then off - and only there.
+    let tx_events = |rec: &Rec| rec.events.lock().unwrap().iter().filter(|e| matches!(e, StationEvent::Tx(_))).count();
+    let before = tx_events(&rec);
     let tone = |want: bool| {
         let t0 = Instant::now();
         while st.state().tone != want {
@@ -368,6 +370,7 @@ fn halt_cuts_the_transmission_and_unkeys_at_once() {
     assert_eq!(rec.ptt.lock().unwrap().last(), Some(&true));
     st.tone(false).unwrap();
     tone(false);
+    assert_eq!(tx_events(&rec), before, "a tone sends no tx events: the state says it all");
     assert!(!st.transmitting());
     assert_eq!(rec.ptt.lock().unwrap().last(), Some(&false));
 }
