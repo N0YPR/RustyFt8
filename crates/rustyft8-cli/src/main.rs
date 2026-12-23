@@ -591,10 +591,11 @@ fn start_station(t: TxOpts, server: &rustyft8_server::web::WebServer, fixed_dial
     let cfg = QsoConfig { my_call: t.call.clone(), my_grid: t.grid.to_uppercase(), hold_tx_freq: t.hold_tx, ..QsoConfig::default() };
     let w = server.clone();
     let station = Station::new(cfg, move |ev| w.station_event(&ev), system_time).unwrap_or_else(|e| die(e));
-    // The dial: through its own rigctld connection (PTT keeps the other), polled so the
-    // radio's knob shows up; else a network receiver's frequency, read-only.
+    // Rig control (dial, the radio's tuner): its own rigctld connection, so PTT keeps the
+    // other; the dial is polled so the radio's knob shows up. Without it, a network
+    // receiver's frequency, read-only.
     match &t.rigctld {
-        Some(addr) => station.attach_dial(Box::new(open_rigctld(addr)), std::time::Duration::from_secs(1)),
+        Some(addr) => station.attach_rig(Box::new(open_rigctld(addr)), std::time::Duration::from_secs(1)),
         None => {
             if let Some(hz) = fixed_dial {
                 station.set_fixed_dial(hz);
@@ -1127,7 +1128,7 @@ fn send(
                 return;
             }
             Some(TxEvent::Halted { .. }) => return,
-            Some(TxEvent::TuneStarted { .. } | TxEvent::TuneStopped { .. }) => {} // `send` never tunes
+            Some(TxEvent::ToneStarted { .. } | TxEvent::ToneStopped { .. }) => {} // `send` sends no tone
             Some(TxEvent::Failed { error, .. }) => {
                 eprintln!("failed: {error}");
                 std::process::exit(1);

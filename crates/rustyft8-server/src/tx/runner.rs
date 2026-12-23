@@ -19,8 +19,8 @@ pub fn system_time() -> f64 {
 pub enum TxCommand {
     /// Stop the current transmission now (see [`TxScheduler::halt`]).
     Halt,
-    /// Start or stop tuning at `freq` Hz (see [`TxScheduler::tune`]).
-    Tune { on: bool, freq: f32 },
+    /// Start or stop a tone at `freq` Hz (see [`TxScheduler::tone`]).
+    Tone { on: bool, freq: f32 },
 }
 
 /// A [`TxScheduler`] ticking on its own thread. Shareable between threads (`Sync`).
@@ -46,7 +46,7 @@ impl TxRunner {
                 let wait = (scheduler.next_due(now) - now).clamp(0.0, 0.02);
                 let events = match cmd_rx.recv_timeout(Duration::from_secs_f64(wait)) {
                     Ok(TxCommand::Halt) => scheduler.halt(),
-                    Ok(TxCommand::Tune { on, freq }) => scheduler.tune(on, freq, clock()),
+                    Ok(TxCommand::Tone { on, freq }) => scheduler.tone(on, freq, clock()),
                     Err(RecvTimeoutError::Timeout) => scheduler.tick(clock()),
                     Err(RecvTimeoutError::Disconnected) => return, // dropping `scheduler` unkeys
                 };
@@ -65,10 +65,10 @@ impl TxRunner {
         }
     }
 
-    /// Start or stop tuning at `freq` Hz.
-    pub fn tune(&self, on: bool, freq: f32) {
+    /// Start or stop a tone at `freq` Hz.
+    pub fn tone(&self, on: bool, freq: f32) {
         if let Some(c) = &self.commands {
-            let _ = c.send(TxCommand::Tune { on, freq });
+            let _ = c.send(TxCommand::Tone { on, freq });
         }
     }
 

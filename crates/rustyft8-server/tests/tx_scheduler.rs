@@ -279,7 +279,7 @@ fn the_runner_keys_and_halts_against_a_real_clock() {
     assert_eq!(log.times("stop").len(), 1, "audio stopped");
 }
 
-// ---- tuning ------------------------------------------------------------------------------
+// ---- tone ------------------------------------------------------------------------------
 
 fn at(log: &Log, t: f64) -> f64 {
     *log.now.lock().unwrap() = SLOT + t;
@@ -287,13 +287,13 @@ fn at(log: &Log, t: f64) -> f64 {
 }
 
 #[test]
-fn tune_keys_now_and_sends_a_steady_tone_until_stopped() {
+fn a_tone_keys_now_and_is_steady_until_stopped() {
     let log = Log::default();
     let mut s = scheduler(&log, |_| None);
-    // Mid-slot: tuning does not wait for a slot boundary.
-    let ev = s.tune(true, 1000.0, at(&log, 5.3));
-    assert_eq!(ev, vec![TxEvent::TuneStarted { freq: 1000.0 }]);
-    assert!(s.is_tuning() && s.is_transmitting());
+    // Mid-slot: a tone does not wait for a slot boundary.
+    let ev = s.tone(true, 1000.0, at(&log, 5.3));
+    assert_eq!(ev, vec![TxEvent::ToneStarted { freq: 1000.0 }]);
+    assert!(s.is_tone() && s.is_transmitting());
     assert_eq!(log.times("ptt on"), vec![SLOT + 5.3]);
     assert_eq!(log.times("play"), vec![SLOT + 5.3]);
 
@@ -307,52 +307,52 @@ fn tune_keys_now_and_sends_a_steady_tone_until_stopped() {
     assert!((peak - 0.5).abs() < 0.01, "at the TX level: {peak}");
 
     run(&mut s, &log, 5.3, 20.0);
-    assert!(s.is_tuning(), "keeps going, across slot boundaries");
-    let ev = s.tune(false, 1000.0, at(&log, 20.0));
-    assert_eq!(ev, vec![TxEvent::TuneStopped { reason: "stopped" }]);
+    assert!(s.is_tone(), "keeps going, across slot boundaries");
+    let ev = s.tone(false, 1000.0, at(&log, 20.0));
+    assert_eq!(ev, vec![TxEvent::ToneStopped { reason: "stopped" }]);
     assert!(!s.is_transmitting());
     assert_eq!(log.times("ptt off"), vec![SLOT + 20.0]);
 }
 
 #[test]
-fn tune_stops_by_itself_after_the_limit() {
+fn a_tone_stops_by_itself_after_the_limit() {
     let log = Log::default();
     let mut s = TxScheduler::new(
-        TxConfig { tune_max: 2.0, ..TxConfig::default() },
+        TxConfig { tone_max: 2.0, ..TxConfig::default() },
         Box::new(|_: f64| None),
         Box::new(CaptureSink(log.clone(), None)),
         Box::new(MockPtt(log.clone(), false)),
     );
-    s.tune(true, 1500.0, at(&log, 1.0));
+    s.tone(true, 1500.0, at(&log, 1.0));
     let ev = run(&mut s, &log, 1.0, 4.0);
-    assert_eq!(ev, vec![TxEvent::TuneStopped { reason: "timeout" }]);
+    assert_eq!(ev, vec![TxEvent::ToneStopped { reason: "timeout" }]);
     let off = log.times("ptt off")[0] - SLOT;
     assert!((off - 3.2).abs() < 0.011, "after lead + limit: {off}");
 }
 
 #[test]
-fn tune_cuts_a_transmission_and_none_starts_while_tuning() {
+fn a_tone_cuts_a_transmission_and_none_starts_during_it() {
     let log = Log::default();
     let mut s = scheduler(&log, cq);
     run(&mut s, &log, -1.0, 3.0);
-    let ev = s.tune(true, 1500.0, at(&log, 3.0));
-    assert_eq!(ev, vec![TxEvent::Halted { slot_start: SLOT }, TxEvent::TuneStarted { freq: 1500.0 }]);
+    let ev = s.tone(true, 1500.0, at(&log, 3.0));
+    assert_eq!(ev, vec![TxEvent::Halted { slot_start: SLOT }, TxEvent::ToneStarted { freq: 1500.0 }]);
     run(&mut s, &log, 3.0, 25.0);
     assert_eq!(log.times("play").len(), 2, "the CQ, then the tone: nothing in the slot at +15");
-    s.tune(false, 1500.0, at(&log, 25.0));
+    s.tone(false, 1500.0, at(&log, 25.0));
     run(&mut s, &log, 25.0, 31.0);
     assert_eq!(log.times("play").len(), 3, "transmissions resume at the next slot");
 }
 
 #[test]
-fn halt_or_drop_ends_a_tune_and_unkeys() {
+fn halt_or_drop_ends_a_tone_and_unkeys() {
     let log = Log::default();
     let mut s = scheduler(&log, |_| None);
-    s.tune(true, 1500.0, at(&log, 1.0));
-    assert_eq!(s.halt(), vec![TxEvent::TuneStopped { reason: "halted" }]);
+    s.tone(true, 1500.0, at(&log, 1.0));
+    assert_eq!(s.halt(), vec![TxEvent::ToneStopped { reason: "halted" }]);
     assert_eq!(log.times("ptt off").len(), 1);
 
-    s.tune(true, 1500.0, at(&log, 2.0));
+    s.tone(true, 1500.0, at(&log, 2.0));
     drop(s);
     let ev = log.events.lock().unwrap().clone();
     assert_eq!(ev.last().map(|e| e.0), Some("ptt off"));

@@ -166,6 +166,12 @@ impl Rigctld {
         Ok((mode, pb.parse().map_err(|_| RigError::Protocol(format!("passband {pb:?}")))?))
     }
 
+    /// Run a VFO operation (`G <op>`), e.g. `TUNE` to start the radio's antenna-tuner cycle.
+    /// A radio without it answers "not available on this radio" or "not implemented".
+    pub fn vfo_op(&mut self, op: &str) -> Result<(), RigError> {
+        self.command(&format!("G {op}")).map(|_| ())
+    }
+
     /// Set the mode (`USB`, `PKTUSB`, ...); `passband` 0 keeps the radio's default.
     pub fn set_mode(&mut self, mode: &str, passband: i64) -> Result<(), RigError> {
         self.command(&format!("M {mode} {passband}")).map(|_| ())

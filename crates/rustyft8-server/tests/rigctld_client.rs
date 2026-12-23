@@ -53,6 +53,8 @@ fn mock() -> (String, Arc<Mutex<Mock>>) {
                             format!("set_freq: {v}\nRPRT 0\n")
                         }
                         ["m"] => format!("get_mode:\nMode: {}\nPassband: {}\nRPRT 0\n", m.mode.0, m.mode.1),
+                        ["G", "TUNE"] => "vfo_op: TUNE\nRPRT 0\n".into(),
+                        ["G", _] => "RPRT -11\n".into(),
                         ["M", mode, pb] => {
                             m.mode = (mode.to_string(), pb.parse().unwrap());
                             format!("set_mode: {mode} {pb}\nRPRT 0\n")
@@ -105,6 +107,17 @@ fn ptt_frequency_and_mode() {
     let seen = st.lock().unwrap().seen.clone();
     assert_eq!(seen[..4], ["t", "t", "T 1", "t"], "connect checks PTT first: {seen:?}");
     assert!(seen.contains(&"F 7074000".to_string()) && seen.contains(&"M PKTUSB 0".to_string()), "{seen:?}");
+}
+
+#[test]
+fn vfo_ops_start_the_radios_tuner() {
+    use rustyft8_server::rig::RigControl;
+    let (addr, st) = mock();
+    let mut rig = Rigctld::connect(&addr, T).unwrap();
+    rig.start_atu_tune().unwrap();
+    assert_eq!(st.lock().unwrap().seen.last().map(String::as_str), Some("G TUNE"));
+    let err = rig.vfo_op("BAND_UP").unwrap_err();
+    assert!(err.to_string().contains("not available on this radio"), "{err}");
 }
 
 #[test]

@@ -184,18 +184,45 @@ fn hold_tx_keeps_tx_where_it_is_when_answering() {
     assert_eq!(st.state().tx, 1234, "without hold, TX follows");
 }
 
-/// A radio dial: the test turns the "knob" by writing to it.
-struct MockDial(Arc<Mutex<f64>>, bool);
-impl rustyft8_server::rig::Dial for MockDial {
+/// A radio under rig control: the test turns the "knob" by writing to it. `refuse` makes it
+/// reject commands; `atu` is whether it has a tuner, whose cycle keys it for 300 ms.
+struct MockRig {
+    knob: Arc<Mutex<f64>>,
+    refuse: bool,
+    atu: bool,
+    keyed: Arc<Mutex<bool>>,
+}
+impl MockRig {
+    fn new(knob: Arc<Mutex<f64>>, refuse: bool, atu: bool) -> Self {
+        MockRig { knob, refuse, atu, keyed: Arc::default() }
+    }
+}
+impl rustyft8_server::rig::RigControl for MockRig {
     fn dial(&mut self) -> Result<f64, rustyft8_server::rig::RigError> {
-        Ok(*self.0.lock().unwrap())
+        Ok(*self.knob.lock().unwrap())
     }
     fn set_dial(&mut self, hz: f64) -> Result<(), rustyft8_server::rig::RigError> {
-        if self.1 {
+        if self.refuse {
             return Err(rustyft8_server::rig::RigError::Rig { code: -9, command: format!("F {hz}") });
         }
-        *self.0.lock().unwrap() = hz;
+        *self.knob.lock().unwrap() = hz;
         Ok(())
+    }
+    fn start_atu_tune(&mut self) -> Result<(), rustyft8_server::rig::RigError> {
+        if !self.atu {
+            return Err(rustyft8_server::rig::RigError::Rig { code: -11, command: "G TUNE".into() });
+        }
+        let keyed = self.keyed.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            *keyed.lock().unwrap() = true;
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            *keyed.lock().unwrap() = false;
+        });
+        Ok(())
+    }
+    fn transmitting(&mut self) -> Result<bool, rustyft8_server::rig::RigError> {
+        Ok(*self.keyed.lock().unwrap())
     }
 }
 
@@ -204,12 +231,12 @@ fn the_dial_is_reported_followed_and_tuned() {
     use std::time::{Duration, Instant};
     let rec = Rec::default();
     let st = station(&rec);
-    assert_eq!((st.state().dial, st.state().dial_control), (None, false));
+    assert_eq!((st.state().dial, st.state().rig_control), (None, false));
     assert!(st.set_dial(7_074_000.0).unwrap_err().contains("no rig control"));
 
     let knob = Arc::new(Mutex::new(14_074_000.0));
-    st.attach_dial(Box::new(MockDial(knob.clone(), false)), Duration::from_millis(20));
-    assert_eq!((st.state().dial, st.state().dial_control), (Some(14_074_000), true), "read at once");
+    st.attach_rig(Box::new(MockRig::new(knob.clone(), false, false)), Duration::from_millis(20));
+    assert_eq!((st.state().dial, st.state().rig_control), (Some(14_074_000), true), "read at once");
 
     st.set_dial(7_074_000.0).unwrap();
     assert_eq!(*knob.lock().unwrap(), 7_074_000.0, "the radio was tuned");
@@ -231,14 +258,52 @@ fn the_dial_is_reported_followed_and_tuned() {
 fn a_dial_the_radio_refuses_is_an_error_and_a_fixed_dial_is_read_only() {
     let rec = Rec::default();
     let st = station(&rec);
-    st.attach_dial(Box::new(MockDial(Arc::new(Mutex::new(14_074_000.0)), true)), std::time::Duration::from_secs(60));
+    st.attach_rig(Box::new(MockRig::new(Arc::new(Mutex::new(14_074_000.0)), true, false)), std::time::Duration::from_secs(60));
     let err = st.set_dial(7_074_000.0).unwrap_err();
     assert!(err.contains("command rejected by the radio"), "{err}");
     assert_eq!(st.state().dial, Some(14_074_000), "unchanged");
 
     let st2 = station(&rec);
     st2.set_fixed_dial(7_074_000.0);
-    assert_eq!((st2.state().dial, st2.state().dial_control), (Some(7_074_000), false));
+    assert_eq!((st2.state().dial, st2.state().rig_control), (Some(7_074_000), false));
+}
+
+#[test]
+fn the_radios_tuner_runs_its_cycle_and_holds_off_transmissions() {
+    use std::time::{Duration, Instant};
+    let rec = Rec::default();
+    let st = station(&rec);
+    assert!(st.atu_tune().unwrap_err().contains("--rigctld"), "needs rig control");
+
+    st.attach_rig(Box::new(MockRig::new(Arc::new(Mutex::new(14_074_000.0)), false, true)), Duration::from_secs(60));
+    // Something queued to send: it must wait for the tuner.
+    st.transmit(raw("CQ N0YPR DN70", SlotChoice::Next, true)).unwrap();
+    st.enable_tx(true);
+    st.atu_tune().unwrap();
+    assert!(st.state().atu_tuning);
+    assert!(st.atu_tune().unwrap_err().contains("already running"));
+    assert!(st.tone(true).is_err(), "no tone during the tuner cycle");
+    let mut source = st.source();
+    assert_eq!(source.tx_for_slot(EVEN), None, "no transmission during the tuner cycle");
+
+    // The radio keys for its cycle and stops; the station notices and lets go.
+    let t0 = Instant::now();
+    while st.state().atu_tuning {
+        assert!(t0.elapsed() < Duration::from_secs(3), "tuner cycle never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(t0.elapsed() >= Duration::from_millis(350), "held until the radio stopped transmitting");
+    assert!(source.tx_for_slot(EVEN + 15.0).is_some(), "transmissions resume");
+}
+
+#[test]
+fn a_radio_without_a_tuner_says_so() {
+    let rec = Rec::default();
+    let st = station(&rec);
+    st.attach_rig(Box::new(MockRig::new(Arc::new(Mutex::new(7_074_000.0)), false, false)), std::time::Duration::from_secs(60));
+    let err = st.atu_tune().unwrap_err();
+    assert!(err.contains("not available on this radio"), "{err}");
+    assert!(!st.state().atu_tuning, "cleared again");
 }
 
 #[test]
@@ -289,20 +354,20 @@ fn halt_cuts_the_transmission_and_unkeys_at_once() {
     tx.dedup();
     assert_eq!(tx, vec![false, true, false]);
 
-    // Tune: on, reported in the state as tuning (and transmitting), then off.
-    let tuning = |want: bool| {
+    // A tone: on, reported in the state (and as transmitting), then off.
+    let tone = |want: bool| {
         let t0 = Instant::now();
-        while st.state().tuning != want {
-            assert!(t0.elapsed() < Duration::from_secs(3), "tuning never became {want}");
+        while st.state().tone != want {
+            assert!(t0.elapsed() < Duration::from_secs(3), "tone never became {want}");
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    st.tune(true).unwrap();
-    tuning(true);
+    st.tone(true).unwrap();
+    tone(true);
     assert!(st.transmitting());
     assert_eq!(rec.ptt.lock().unwrap().last(), Some(&true));
-    st.tune(false).unwrap();
-    tuning(false);
+    st.tone(false).unwrap();
+    tone(false);
     assert!(!st.transmitting());
     assert_eq!(rec.ptt.lock().unwrap().last(), Some(&false));
 }
@@ -378,13 +443,17 @@ fn the_websocket_drives_the_station() {
     let r = next(&mut ws);
     assert_eq!((r["type"].as_str(), r["hold_tx"].as_bool()), (Some("state"), Some(true)));
 
-    // No transmitter attached to this station: tune is refused.
-    send(&mut ws, r#"{"type":"tune","on":true}"#);
+    // No transmitter or rig control attached to this station: tone and atu_tune are refused.
+    send(&mut ws, r#"{"type":"tone","on":true}"#);
     let r = next(&mut ws);
-    assert_eq!((r["type"].as_str(), r["request"].as_str()), (Some("error"), Some("tune")));
+    assert_eq!((r["type"].as_str(), r["request"].as_str()), (Some("error"), Some("tone")));
+    send(&mut ws, r#"{"type":"atu_tune"}"#);
+    let r = next(&mut ws);
+    assert_eq!((r["type"].as_str(), r["request"].as_str()), (Some("error"), Some("atu_tune")));
     let r = { send(&mut ws, r#"{"type":"get_state"}"#); next(&mut ws) };
     // No rig control on this station: dial unknown, and set_dial is refused.
-    assert!(r["dial"].is_null() && r["dial_control"] == false);
+    assert!(r["dial"].is_null() && r["rig_control"] == false);
+    assert!(r["tone"] == false && r["atu_tuning"] == false);
     send(&mut ws, r#"{"type":"set_dial","hz":14074000}"#);
     let r = next(&mut ws);
     assert_eq!((r["type"].as_str(), r["request"].as_str()), (Some("error"), Some("set_dial")));

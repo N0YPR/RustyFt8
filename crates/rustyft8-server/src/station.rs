@@ -20,7 +20,7 @@
 //! lets the current transmission finish; [`halt`](Station::halt) cuts it short and unkeys.
 
 use crate::qso::{Progress, QsoConfig, QsoEngine, QsoEvent, QsoRecord, Rx};
-use crate::rig::Dial;
+use crate::rig::RigControl;
 use crate::tx::{ft8_waveform, TxEvent, TxRequest, TxRunner, TxSource};
 use rustyft8::{Decoder, Params};
 use std::sync::{Arc, Mutex, Weak};
@@ -77,8 +77,8 @@ pub struct QsoState {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "web", derive(serde::Serialize))]
 pub struct TxStatus {
-    /// `keyed`, `started`, `finished`, `halted` or `failed`; for tuning, `tune_started` and
-    /// `tune_stopped` (with the reason, `stopped`, `timeout` or `halted`, in `error`).
+    /// `keyed`, `started`, `finished`, `halted` or `failed`; for a tone, `tone_started` and
+    /// `tone_stopped` (with the reason, `stopped`, `timeout` or `halted`, in `error`).
     pub event: &'static str,
     pub slot: f64,
     #[cfg_attr(feature = "web", serde(rename = "msg"))]
@@ -103,15 +103,18 @@ pub struct StationState {
     /// Hold TX frequency: answering a station moves RX onto it but leaves TX where it is
     /// (WSJT-X's "Hold Tx Freq").
     pub hold_tx: bool,
-    /// Keyed now (from keying PTT until it is released), tuning included.
+    /// Keyed now by this server (from keying PTT until it is released), a tone included.
     pub transmitting: bool,
-    /// Sending a steady tune tone ([`Station::tune`]).
-    pub tuning: bool,
+    /// Sending a steady tone for setting drive level ([`Station::tone`]).
+    pub tone: bool,
+    /// The radio is running its own antenna-tuner cycle ([`Station::atu_tune`]).
+    pub atu_tuning: bool,
     /// The radio's dial frequency, Hz: read from rig control (and kept up to date when the
     /// knob is turned), or the frequency a network receiver was started on; `None` if unknown.
     pub dial: Option<u64>,
-    /// The dial can be changed from here ([`Station::set_dial`]): rig control is attached.
-    pub dial_control: bool,
+    /// Rig control is attached: the dial can be changed ([`Station::set_dial`]) and the
+    /// radio's tuner started ([`Station::atu_tune`]).
+    pub rig_control: bool,
     pub qso: QsoState,
 }
 
@@ -137,11 +140,12 @@ struct Inner {
     raw: Option<RawTx>,
     /// The transmission keyed now, if any: (slot, message, freq).
     current: Option<(f64, String, f32)>,
-    tuning: bool,
+    tone: bool,
+    atu_tuning: bool,
     runner: Option<Arc<TxRunner>>,
     dial: Option<u64>,
-    /// Rig control for the dial, if any. Its own lock: rig I/O never holds up the station.
-    dial_ctl: Option<Arc<Mutex<Box<dyn Dial>>>>,
+    /// Rig control, if any. Its own lock: rig I/O never holds up the station.
+    rig: Option<Arc<Mutex<Box<dyn RigControl>>>>,
     /// The state last reported, to report only changes.
     last: Option<StationState>,
 }
@@ -175,10 +179,11 @@ impl Station {
                 enabled: false,
                 raw: None,
                 current: None,
-                tuning: false,
+                tone: false,
+                atu_tuning: false,
                 runner: None,
                 dial: None,
-                dial_ctl: None,
+                rig: None,
                 last: None,
             })),
             emit: Arc::new(emit),
@@ -214,18 +219,18 @@ impl Station {
         self.with(|i| i.dial = Some(hz.round().max(0.0) as u64));
     }
 
-    /// Hand over rig control for the dial. It is read now and every `poll` after that, so
-    /// turning the radio's knob shows up, and [`set_dial`](Self::set_dial) tunes through it.
-    /// Give it a connection of its own, not the one keying PTT, so a slow read can never
-    /// delay keying.
-    pub fn attach_dial(&self, dial: Box<dyn Dial>, poll: Duration) {
-        let ctl = Arc::new(Mutex::new(dial));
-        self.with(|i| i.dial_ctl = Some(ctl.clone()));
+    /// Hand over rig control. The dial is read now and every `poll` after that, so turning
+    /// the radio's knob shows up; [`set_dial`](Self::set_dial) and
+    /// [`atu_tune`](Self::atu_tune) go through it. Give it a connection of its own, not the
+    /// one keying PTT, so a slow read can never delay keying.
+    pub fn attach_rig(&self, rig: Box<dyn RigControl>, poll: Duration) {
+        let ctl = Arc::new(Mutex::new(rig));
+        self.with(|i| i.rig = Some(ctl.clone()));
         self.read_dial(&ctl);
         let weak: Weak<Mutex<Inner>> = Arc::downgrade(&self.inner);
         let (emit, clock) = (self.emit.clone(), self.clock.clone());
         std::thread::Builder::new()
-            .name("station-dial".into())
+            .name("station-rig".into())
             .spawn(move || loop {
                 std::thread::sleep(poll);
                 let Some(inner) = weak.upgrade() else { return };
@@ -239,7 +244,7 @@ impl Station {
         if !hz.is_finite() || hz <= 0.0 {
             return Err(format!("{hz} Hz is not a dial frequency"));
         }
-        let ctl = self.inner.lock().unwrap().dial_ctl.clone().ok_or("no rig control: start the server with --rigctld to change the dial")?;
+        let ctl = self.inner.lock().unwrap().rig.clone().ok_or("no rig control: start the server with --rigctld to change the dial")?;
         ctl.lock().unwrap().set_dial(hz).map_err(|e| e.to_string())?;
         let before = self.state();
         self.read_dial(&ctl);
@@ -251,7 +256,7 @@ impl Station {
         Ok(())
     }
 
-    fn read_dial(&self, ctl: &Mutex<Box<dyn Dial>>) {
+    fn read_dial(&self, ctl: &Mutex<Box<dyn RigControl>>) {
         // Read without holding the station, then record. A failed read keeps the last value.
         if let Ok(hz) = ctl.lock().unwrap().dial() {
             self.with(|i| i.dial = Some(hz.round().max(0.0) as u64));
@@ -385,17 +390,66 @@ impl Station {
         self.with(|i| i.engine.config_mut().hold_tx_freq = on);
     }
 
-    /// Start or stop tuning: key the radio now and send a steady tone at the TX frequency, for
-    /// an antenna tuner or setting the drive level (WSJT-X's Tune). Independent of Enable TX;
-    /// cuts short a transmission in progress; stops by itself after
-    /// [`TxConfig::tune_max`](crate::tx::TxConfig::tune_max), or on [`halt`](Self::halt).
-    pub fn tune(&self, on: bool) -> Result<(), String> {
-        let (runner, freq) = {
+    /// Start or stop a tone, for setting the drive level (WSJT-X's Tune): key the radio now
+    /// and send a steady tone at the TX frequency. Independent of Enable TX; cuts short a
+    /// transmission in progress; stops by itself after
+    /// [`TxConfig::tone_max`](crate::tx::TxConfig::tone_max), or on [`halt`](Self::halt).
+    pub fn tone(&self, on: bool) -> Result<(), String> {
+        let (runner, freq, atu) = {
             let i = self.inner.lock().unwrap();
-            (i.runner.clone(), i.freqs.1 as f32)
+            (i.runner.clone(), i.freqs.1 as f32, i.atu_tuning)
         };
         let runner = runner.ok_or("no transmitter is attached")?;
-        runner.tune(on, freq);
+        if on && atu {
+            return Err("the radio's tuner is running".into());
+        }
+        runner.tone(on, freq);
+        Ok(())
+    }
+
+    /// Start the radio's own antenna-tuner cycle through rig control (Hamlib's `G TUNE`): the
+    /// radio keys itself, tunes, and stops when done. `atu_tuning` is reported in the state
+    /// from the start until the radio stops transmitting, and no transmission is started
+    /// meanwhile. Refused while this server is transmitting, or if the radio cannot do it.
+    /// A [`halt`](Self::halt) cannot interrupt the radio's cycle; it ends by itself.
+    pub fn atu_tune(&self) -> Result<(), String> {
+        let rig = self.inner.lock().unwrap().rig.clone().ok_or("no rig control: start the server with --rigctld to use the radio's tuner")?;
+        {
+            let i = self.inner.lock().unwrap();
+            if i.atu_tuning {
+                return Err("the radio's tuner is already running".into());
+            }
+            if i.current.is_some() {
+                return Err("transmitting: halt first, then start the tuner".into());
+            }
+        }
+        self.with(|i| i.atu_tuning = true); // holds off scheduled transmissions from now
+        if let Err(e) = rig.lock().unwrap().start_atu_tune() {
+            self.with(|i| i.atu_tuning = false);
+            return Err(e.to_string());
+        }
+        // Watch the radio's PTT: done once it has keyed and dropped again (or it never keyed
+        // within a few seconds, or a minute has passed in any case).
+        let weak: Weak<Mutex<Inner>> = Arc::downgrade(&self.inner);
+        let (emit, clock) = (self.emit.clone(), self.clock.clone());
+        std::thread::Builder::new()
+            .name("station-atu".into())
+            .spawn(move || {
+                let t0 = std::time::Instant::now();
+                let mut keyed = false;
+                loop {
+                    std::thread::sleep(Duration::from_millis(200));
+                    let Some(inner) = weak.upgrade() else { return };
+                    let tx = rig.lock().unwrap().transmitting().unwrap_or(false);
+                    keyed |= tx;
+                    let t = t0.elapsed();
+                    if (!tx && (keyed || t > Duration::from_secs(3))) || t > Duration::from_secs(60) {
+                        Station { inner, emit: emit.clone(), clock: clock.clone() }.with(|i| i.atu_tuning = false);
+                        return;
+                    }
+                }
+            })
+            .expect("spawn atu thread");
         Ok(())
     }
 
@@ -471,7 +525,7 @@ impl Station {
 
     fn tx_for_slot(&self, slot: f64) -> Option<TxRequest> {
         self.with(|i| {
-            if !i.enabled {
+            if !i.enabled || i.atu_tuning {
                 return (None, Vec::new());
             }
             if let Some(raw) = &mut i.raw {
@@ -529,20 +583,20 @@ impl Station {
                 }
                 TxEvent::Failed { slot_start, error } => {
                     i.current = None;
-                    i.tuning = false;
+                    i.tone = false;
                     TxStatus { event: "failed", slot: slot_start, message: msg, freq, late: None, error: Some(error) }
                 }
-                TxEvent::TuneStarted { freq } => {
+                TxEvent::ToneStarted { freq } => {
                     let now = (self.clock)();
-                    i.current = Some((now, "TUNE".into(), freq));
-                    i.tuning = true;
-                    TxStatus { event: "tune_started", slot: now, message: None, freq: Some(freq), late: None, error: None }
+                    i.current = Some((now, "TONE".into(), freq));
+                    i.tone = true;
+                    TxStatus { event: "tone_started", slot: now, message: None, freq: Some(freq), late: None, error: None }
                 }
-                TxEvent::TuneStopped { reason } => {
+                TxEvent::ToneStopped { reason } => {
                     i.current = None;
-                    i.tuning = false;
+                    i.tone = false;
                     let slot = cur.map(|c| c.0).unwrap_or_else(|| (self.clock)());
-                    TxStatus { event: "tune_stopped", slot, message: None, freq, late: None, error: Some(reason.to_string()) }
+                    TxStatus { event: "tone_stopped", slot, message: None, freq, late: None, error: Some(reason.to_string()) }
                 }
             };
             (status, changed(&mut i)) // `transmitting` may have changed
@@ -580,9 +634,10 @@ fn station_state(i: &Inner) -> StationState {
         tx_enable: i.enabled,
         hold_tx: i.engine.config().hold_tx_freq,
         transmitting: i.current.is_some(),
-        tuning: i.tuning,
+        tone: i.tone,
+        atu_tuning: i.atu_tuning,
         dial: i.dial,
-        dial_control: i.dial_ctl.is_some(),
+        rig_control: i.rig.is_some(),
         qso: qso_state(i),
     }
 }
