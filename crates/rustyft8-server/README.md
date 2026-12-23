@@ -170,7 +170,15 @@ rustyft8 send "CQ N0YPR DN70" --device "USB Audio CODEC" --rigctld localhost --l
 ```
 
 The scheduler is tested end to end: what it plays is put back into a slot of noisy audio and
-decoded by the real decoder, on time and with a late start. The QSO engine is not yet connected
+decoded by the real decoder, on time and with a late start.
+
+`examples/acoustic_qso.rs` runs a complete QSO through real audio hardware: two stations (N0YPR
+calls CQ, K1ABC answers) share one computer's speakers and microphone, each driven by the QSO
+engine, and both log the contact. It has completed CQ to 73 over a laptop's speakers and mic:
+
+```sh
+cargo run --release -p rustyft8-server --example acoustic_qso -- "MacBook Pro Microphone" "MacBook Pro Speakers" 0.3
+``` The QSO engine is not yet connected
 to it, and nothing has been transmitted through a radio yet.
 
 ## `rig` - radio control through Hamlib's rigctld
