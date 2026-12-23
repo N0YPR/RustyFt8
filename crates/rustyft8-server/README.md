@@ -9,8 +9,8 @@ The [`rustyft8`](../rustyft8) crate decodes and encodes; this crate decides what
 it. Keeping them apart means the WSJT-X-verified code stays free of application concerns, async
 runtimes and wire formats.
 
-Today it contains audio input and the QSO automation. The websocket interface, station
-configuration and logging will live here too.
+Today it contains audio input, the QSO automation, and an experimental websocket interface with
+a browser page. Station configuration and logging will live here too.
 
 ## `audio` - getting audio from the radio
 
@@ -103,6 +103,45 @@ files.
 **Caveat:** the sound-card path is written against `cpal` 0.18 and device enumeration is
 confirmed working, but live capture from a radio has not been tested here - that needs your
 hardware.
+
+## `waterfall` and `web` - the browser UI (experimental)
+
+`Waterfall` turns 12 kHz audio into spectrum rows: a 3840-point Hann FFT (3.125 Hz bins, two
+per FT8 tone) every 1920 samples (one FT8 symbol, 6.25 rows/s), 0-3500 Hz. Each bin is one byte,
+`round(2 * dB)`, on an absolute scale, so contrast and brightness are left to the client.
+
+`WebServer` (feature `web`, on by default) serves the browser UI and a websocket at `/ws`. It
+runs axum on its own small Tokio runtime thread so the audio path stays plain threads. The UI
+lives in [`web/`](../../web) at the repository root (Vue 3, Bootstrap 5, built with Vite);
+`build.rs` runs `npm run build` when its sources change and embeds the output in the binary, so
+the radio end serves it with no Node and no internet. Without npm the server still builds, and
+serves a page saying the UI was not built.
+
+Server to client:
+
+| Message | Frame | Content |
+|---|---|---|
+| `hello` | text | `{"type":"hello","protocol":1}`, sent first |
+| waterfall row | binary, type byte 1 | 20-byte header (time, start Hz, bin Hz) then one byte per bin; layout in `WaterfallRow::encode` |
+| `freqs` | text | `{"type":"freqs","rx":1500,"tx":1500}`: the RX/TX audio frequencies, after `hello` and on every change |
+| `decodes` | text | one per decoder pass that found something: `{"type":"decodes","mode":"FT8","slot":…,"stage":"early","decodes":[{"snr":-12,"dt":0.3,"freq":1234.0,"msg":"CQ K1ABC FN42","ap":0}]}` |
+
+Client to server: `{"type":"set_freq","rx":1234}` (or `tx`, or both) moves RX/TX for everyone;
+the decoder uses RX as WSJT-X does (candidates near it first, AP limited to near RX/TX).
+
+Everything is broadcast, and a slow client (a phone on a poor link) skips waterfall rows rather
+than holding anyone up. Decodes are not lost that way: the server keeps the last five minutes of
+them and replays them to every client that connects, and again to one that fell behind, so
+clients drop a decode they already have (same slot, frequency and text).
+
+Try it without a radio, then open the printed address on a phone on the same network:
+
+```sh
+rustyft8 listen --source file --file some_slot.wav --web 0.0.0.0:8080
+```
+
+`--web` works with every `listen` source. The file is looped in real time from the next slot
+boundary, so decodes and the slot lines on the waterfall line up.
 
 ## `qso` - QSO automation
 

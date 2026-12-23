@@ -3,7 +3,7 @@
 
 [package]
 name = "rustyft8-server"
-description = "RustyFT8 back end: QSO automation and (in time) the interface a UI talks to"
+description = "RustyFT8 back end: QSO automation, waterfall and the interface a UI talks to"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,17 +11,28 @@ license.workspace = true
 [features]
 # Live capture from a sound card. Off by default so the crate builds without system audio
 # libraries (useful in CI and for anything that only replays files).
-default = ["soundcard", "kiwisdr", "openwebrx"]
+default = ["soundcard", "kiwisdr", "openwebrx", "web"]
 soundcard = ["dep:cpal"]
 # A KiwiSDR network receiver as an audio source. No extra dependencies: the client speaks
 # just enough WebSocket itself.
 kiwisdr = []
 # An OpenWebRX+ network receiver as an audio source; also dependency-free.
 openwebrx = []
+# The web interface: an HTTP server with a websocket, for a browser UI (experimental).
+web = ["dep:axum", "dep:tokio", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 rustyft8.workspace = true
 cpal = { workspace = true, optional = true }
+rustfft.workspace = true
+axum = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+tungstenite.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

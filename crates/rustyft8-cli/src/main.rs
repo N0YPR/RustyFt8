@@ -156,10 +156,17 @@ enum Cmd {
     ///   rustyft8 listen --source openwebrx --host some-receiver.example.org --freq 7074
     ///   rustyft8 listen --source soundcard --device "USB Audio CODEC"
     ///   rustyft8 listen --source kiwisdr --host example.proxy.kiwisdr.com --freq 7074
+    ///   rustyft8 listen --source file --file slot.wav --web 0.0.0.0:8080
     Listen {
-        /// Where the audio comes from: soundcard, openwebrx or kiwisdr
+        /// Where the audio comes from: soundcard, openwebrx, kiwisdr or file
         #[arg(long, default_value = "soundcard")]
         source: String,
+        /// WAV file for `--source file`, replayed in real time and looped
+        #[arg(long)]
+        file: Option<String>,
+        /// Serve the web UI (waterfall) on this address, e.g. 0.0.0.0:8080 (experimental)
+        #[arg(long)]
+        web: Option<String>,
         /// Network receiver host name (openwebrx, kiwisdr)
         #[arg(long, default_value = "")]
         host: String,
@@ -369,8 +376,9 @@ fn main() {
                 }
             }
         }
-        Cmd::Listen { source, host, port, freq, device, channel, ft4, depth, clock, seconds } => {
-            listen(&source, &host, port, freq, device.as_deref(), &channel, ft4, depth, &clock, seconds);
+        Cmd::Listen { source, file, web, host, port, freq, device, channel, ft4, depth, clock, seconds } => {
+            let opts = ListenOpts { file: file.as_deref(), web: web.as_deref() };
+            listen(&source, &host, port, freq, device.as_deref(), &channel, ft4, depth, &clock, seconds, opts);
         }
         Cmd::Tones { message } => {
             let mut ctx = Context::new();
@@ -422,6 +430,100 @@ fn main() {
     }
 }
 
+/// Options of `listen` that the experimental web UI added.
+struct ListenOpts<'a> {
+    file: Option<&'a str>,
+    web: Option<&'a str>,
+}
+
+/// Replays a WAV file at real time, forever, stamped with the current system time: a stand-in
+/// for a radio when trying out the web UI.
+struct LiveFile {
+    samples: Vec<f32>,
+    pos: usize,
+    name: String,
+    started: std::time::Instant,
+    start_time: f64,
+    sent: usize,
+}
+
+impl LiveFile {
+    fn open(path: &str) -> Result<Self, String> {
+        let samples = wav::read_wav(path)?;
+        if samples.is_empty() {
+            return Err(format!("{path}: no audio"));
+        }
+        // Recordings start on a slot boundary, so start playing on one too: the decoder and the
+        // waterfall's slot lines then line up with the signals.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        let start_time = (now / 15.0).ceil() * 15.0;
+        eprintln!("replay starts at the next slot boundary, in {:.1} s", start_time - now);
+        std::thread::sleep(std::time::Duration::from_secs_f64(start_time - now));
+        Ok(LiveFile { samples, pos: 0, name: path.into(), started: std::time::Instant::now(), start_time, sent: 0 })
+    }
+}
+
+impl AudioSource for LiveFile {
+    fn next_chunk(&mut self) -> Result<Option<rustyft8_server::audio::AudioChunk>, rustyft8_server::audio::AudioError> {
+        const CHUNK: usize = 1200; // 100 ms
+        let due = std::time::Duration::from_secs_f64((self.sent + CHUNK) as f64 / 12_000.0);
+        if let Some(wait) = due.checked_sub(self.started.elapsed()) {
+            std::thread::sleep(wait);
+        }
+        let mut out = Vec::with_capacity(CHUNK);
+        while out.len() < CHUNK {
+            let take = (CHUNK - out.len()).min(self.samples.len() - self.pos);
+            out.extend_from_slice(&self.samples[self.pos..self.pos + take]);
+            self.pos = (self.pos + take) % self.samples.len();
+        }
+        let time = self.start_time + self.sent as f64 / 12_000.0;
+        self.sent += CHUNK;
+        Ok(Some(rustyft8_server::audio::AudioChunk { samples: out, time }))
+    }
+
+    fn describe(&self) -> String {
+        format!("file {} (looped, real time)", self.name)
+    }
+}
+
+/// Fans audio out to the waterfall and the web clients, if `--web` was given.
+struct WebTap {
+    server: rustyft8_server::web::WebServer,
+    waterfall: rustyft8_server::waterfall::Waterfall,
+}
+
+impl WebTap {
+    fn start(addr: Option<&str>) -> Option<WebTap> {
+        let addr = addr?;
+        let server = match rustyft8_server::web::WebServer::start(addr) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("cannot start web server on {addr}: {e}");
+                std::process::exit(1);
+            }
+        };
+        eprintln!("web UI: http://{}/", server.local_addr());
+        let waterfall = rustyft8_server::waterfall::Waterfall::new(Default::default());
+        Some(WebTap { server, waterfall })
+    }
+
+    fn push(&mut self, samples: &[f32], time: f64) {
+        for row in self.waterfall.push(samples, time) {
+            self.server.send_row(&row);
+        }
+    }
+
+}
+
+fn web_stage(stage: &Stage) -> rustyft8_server::web::DecodeStage {
+    use rustyft8_server::web::DecodeStage;
+    match stage {
+        Stage::Early => DecodeStage::Early,
+        Stage::Final => DecodeStage::Final,
+        Stage::Rescue => DecodeStage::Rescue,
+    }
+}
+
 /// Open the requested audio source and decode from it until interrupted.
 #[allow(clippy::too_many_arguments)]
 fn listen(
@@ -435,6 +537,7 @@ fn listen(
     depth: i32,
     clock: &str,
     seconds: u64,
+    opts: ListenOpts,
 ) {
     use rustyft8_server::audio::{
         kiwisdr::{KiwiConfig, KiwiSource},
@@ -497,18 +600,32 @@ fn listen(
                 }
             }
         }
+        "file" => {
+            let Some(path) = opts.file else {
+                eprintln!("--source file needs --file");
+                std::process::exit(2);
+            };
+            match LiveFile::open(path) {
+                Ok(s) => Box::new(s),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         other => {
-            eprintln!("--source must be soundcard, openwebrx or kiwisdr (got {other})");
+            eprintln!("--source must be soundcard, openwebrx, kiwisdr or file (got {other})");
             std::process::exit(2);
         }
     };
 
     eprintln!("listening: {}", src.describe());
     eprintln!("mode: {}  depth: {}  clock: {}", if ft4 { "FT4" } else { "FT8" }, depth, clock);
+    let web = WebTap::start(opts.web);
     eprintln!("{:>4} {:>5} {:>5}    message", "SNR", "DT", "Hz");
 
     if ft4 {
-        listen_ft4(src.as_mut(), depth, seconds);
+        run_listen(src.as_mut(), seconds, web, ft4_decoder(depth));
         return;
     }
 
@@ -523,6 +640,71 @@ fn listen(
         }
     });
 
+    run_listen(src.as_mut(), seconds, web, move |c, server| {
+        if let Some(server) = server {
+            // The RX/TX frequencies set on the phone steer the decoder as in WSJT-X:
+            // candidates near RX are tried first and AP is limited to near RX/TX.
+            let f = server.freqs();
+            let p = sd.params_mut();
+            p.rx_freq = f.rx as f32;
+            p.tx_freq = f.tx as f32;
+        }
+        for ev in sd.push(&c.samples, c.time) {
+            for d in &ev.decodes {
+                let tag = match d.ap_type {
+                    0 => "",
+                    9 => " r",
+                    _ => " a",
+                };
+                println!("{:>4} {:>5.1} {:>5.0} ~  {}{}", d.snr, d.dt, d.freq, d.message, tag);
+            }
+            if let Some(server) = server {
+                let list: Vec<_> = ev
+                    .decodes
+                    .iter()
+                    .map(|d| WebDecode {
+                        snr: d.snr,
+                        dt: d.dt,
+                        freq: d.freq,
+                        message: d.message.clone(),
+                        ap: d.ap_type.clamp(0, 255) as u8,
+                    })
+                    .collect();
+                server.send_decodes("FT8", ev.slot_start, web_stage(&ev.stage), &list);
+            }
+        }
+        for a in sd.take_adjustments() {
+            eprintln!(
+                "clock {:?}: {:+.2}s -> {:+.2}s (confidence {:.2})",
+                a.source, a.old_offset, a.new_offset, a.confidence
+            );
+        }
+    });
+}
+
+use rustyft8_server::audio::AudioChunk;
+use rustyft8_server::web::{DecodeStage, WebDecode, WebServer};
+
+/// Read audio until the source ends (or `seconds` pass), feeding the waterfall as each chunk
+/// arrives and handing the chunk to `decode` on a thread of its own.
+///
+/// The split matters for the web UI: a decoder pass holds its thread for up to a second at
+/// each slot mark, and on one thread the waterfall stalled for that long and then burst.
+fn run_listen<F>(src: &mut dyn AudioSource, seconds: u64, mut web: Option<WebTap>, mut decode: F)
+where
+    F: FnMut(AudioChunk, Option<&WebServer>) + Send + 'static,
+{
+    let server = web.as_ref().map(|w| w.server.clone());
+    let (tx, rx) = std::sync::mpsc::channel::<AudioChunk>();
+    let worker = std::thread::Builder::new()
+        .name("decoder".into())
+        .spawn(move || {
+            for chunk in rx {
+                decode(chunk, server.as_ref());
+            }
+        })
+        .expect("spawn decoder thread");
+
     let start = std::time::Instant::now();
     loop {
         if seconds > 0 && start.elapsed().as_secs() >= seconds {
@@ -531,21 +713,11 @@ fn listen(
         match src.next_chunk() {
             Ok(Some(c)) if c.samples.is_empty() => {}
             Ok(Some(c)) => {
-                for ev in sd.push(&c.samples, c.time) {
-                    for d in &ev.decodes {
-                        let tag = match d.ap_type {
-                            0 => "",
-                            9 => " r",
-                            _ => " a",
-                        };
-                        println!("{:>4} {:>5.1} {:>5.0} ~  {}{}", d.snr, d.dt, d.freq, d.message, tag);
-                    }
+                if let Some(w) = web.as_mut() {
+                    w.push(&c.samples, c.time);
                 }
-                for a in sd.take_adjustments() {
-                    eprintln!(
-                        "clock {:?}: {:+.2}s -> {:+.2}s (confidence {:.2})",
-                        a.source, a.old_offset, a.new_offset, a.confidence
-                    );
+                if tx.send(c).is_err() {
+                    break; // the decoder thread died; its panic is reported below
                 }
             }
             Ok(None) => {
@@ -558,41 +730,42 @@ fn listen(
             }
         }
     }
+    drop(tx); // let the decoder finish what it has, then stop
+    if worker.join().is_err() {
+        eprintln!("the decoder thread panicked");
+    }
 }
 
 /// FT4 has no streaming decoder yet, so buffer whole slots and decode them.
-fn listen_ft4(src: &mut dyn AudioSource, depth: i32, seconds: u64) {
+fn ft4_decoder(depth: i32) -> impl FnMut(AudioChunk, Option<&WebServer>) + Send + 'static {
     use rustyft8::ft4::decode::{Decoder as Ft4Decoder, Params as Ft4Params};
     const SLOT: usize = 21 * 3456; // what WSJT-X buffers for one FT4 slot
 
     let mut dec = Ft4Decoder::new();
     let params = Ft4Params { depth, ..Ft4Params::default() };
     let mut buf: Vec<f32> = Vec::with_capacity(SLOT);
-    let start = std::time::Instant::now();
-    loop {
-        if seconds > 0 && start.elapsed().as_secs() >= seconds {
-            break;
+    let mut buf_time = 0.0; // system time of buf[0]
+    move |c, server| {
+        if buf.is_empty() {
+            buf_time = c.time;
         }
-        match src.next_chunk() {
-            Ok(Some(c)) if c.samples.is_empty() => {}
-            Ok(Some(c)) => {
-                buf.extend(c.samples);
-                // FT4 slots start every 7.5 s; decode whenever a slot's worth has arrived.
-                while buf.len() >= SLOT {
-                    let slot: Vec<f32> = buf.drain(..SLOT).collect();
-                    for d in dec.decode(&slot, &params) {
-                        println!("{:>4} {:>5.1} {:>5.0} ~  {}", d.snr, d.dt, d.freq, d.message);
-                    }
-                }
+        buf.extend(c.samples);
+        // FT4 slots start every 7.5 s; decode whenever a slot's worth has arrived.
+        while buf.len() >= SLOT {
+            let slot: Vec<f32> = buf.drain(..SLOT).collect();
+            let found = dec.decode(&slot, &params);
+            for d in &found {
+                println!("{:>4} {:>5.1} {:>5.0} ~  {}", d.snr, d.dt, d.freq, d.message);
             }
-            Ok(None) => {
-                eprintln!("source ended");
-                break;
+            if let Some(server) = server {
+                let list: Vec<_> = found
+                    .into_iter()
+                    .map(|d| WebDecode { snr: d.snr, dt: d.dt, freq: d.freq, message: d.message, ap: 0 })
+                    .collect();
+                // Not slot-aligned yet, so this is when the buffer began.
+                server.send_decodes("FT4", buf_time, DecodeStage::Final, &list);
             }
-            Err(e) => {
-                eprintln!("audio error: {e}");
-                break;
-            }
+            buf_time += SLOT as f64 / 12_000.0;
         }
     }
 }

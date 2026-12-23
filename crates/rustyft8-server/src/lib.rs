@@ -9,9 +9,14 @@
 //!
 //! * [`audio`] - getting audio from a radio (sound card, file, later a network stream).
 //! * [`qso`] - QSO automation: turns decodes into the next message to transmit.
+//! * [`waterfall`] - spectrum rows for a waterfall display.
+//! * `web` - the HTTP/websocket interface a browser UI talks to (feature `web`, experimental).
 //!
 //! Unlike the decoder, nothing here is verified against WSJT-X: its sequencing lives in GUI
 //! code that cannot be run headlessly. This crate is covered by scenario tests instead.
 
 pub mod audio;
 pub mod qso;
+pub mod waterfall;
+#[cfg(feature = "web")]
+pub mod web;
