@@ -233,9 +233,12 @@ fn the_websocket_drives_the_station() {
         m => panic!("{m:?}"),
     };
 
-    send(&mut ws, r#"{"type":"get_tx_enable"}"#);
-    let r = next(&mut ws);
-    assert_eq!((r["type"].as_str(), r["on"].as_bool(), r["available"].as_bool()), (Some("tx_enable"), Some(false), Some(true)));
+    // get_state answers this client alone with freqs, tx_enable and qso.
+    send(&mut ws, r#"{"type":"get_state"}"#);
+    let (f, e, q) = (next(&mut ws), next(&mut ws), next(&mut ws));
+    assert_eq!((f["type"].as_str(), f["tx"].as_u64()), (Some("freqs"), Some(1500)));
+    assert_eq!((e["type"].as_str(), e["on"].as_bool(), e["available"].as_bool()), (Some("tx_enable"), Some(false), Some(true)));
+    assert_eq!((q["type"].as_str(), q["my_call"].as_str()), (Some("qso"), Some("N0YPR")));
 
     send(&mut ws, r#"{"type":"transmit","msg":"THIS IS FAR TOO LONG FOR FT8"}"#);
     let r = next(&mut ws);

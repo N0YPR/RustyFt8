@@ -124,7 +124,7 @@ Server to client:
 |---|---|---|
 | `hello` | text | `{"type":"hello","protocol":1}`, sent first |
 | `freqs` | text | `{"type":"freqs","rx":1500,"tx":1500}`: the RX/TX audio frequencies, on connect and every change |
-| `tx_enable` | text | `{"type":"tx_enable","on":false,"available":true}`: the Enable TX switch; `available` is false when the server cannot transmit. On connect, every change, and in reply to `get_tx_enable` |
+| `tx_enable` | text | `{"type":"tx_enable","on":false,"available":true}`: the Enable TX switch; `available` is false when the server cannot transmit. On connect, every change, and in reply to `get_state` |
 | `qso` | text | the QSO state: own call/grid, `progress`, `partner`, `calling_cq`, `messages` (Tx1..Tx6), `tx_number`, `parity`, `raw` (a queued raw message). On connect and every change |
 | `tx` | text | a transmission's progress: `event` = `keyed`, `started` (with `late`), `finished`, `halted` or `failed` (with `error`); `slot`, `msg`, `freq` |
 | `logged` | text | a completed QSO: `call`, `grid`, `rpt_sent`, `rpt_rcvd`, `freq`, `my_grid`, `start`, `end` |
@@ -138,7 +138,6 @@ Client to server:
 |---|---|
 | `{"type":"set_freq","rx":1234}` (or `tx`, or both) | moves RX/TX for everyone; RX steers the decoder as in WSJT-X |
 | `{"type":"enable_tx","on":true}` | the Enable TX switch; off lets a transmission in progress finish |
-| `{"type":"get_tx_enable"}` | answered with `tx_enable`, to this client only |
 | `{"type":"halt"}` | stop now: cut the audio, unkey, Enable TX off, drop any queued raw message |
 | `{"type":"transmit","msg":"CQ N0YPR DN70","freq":1500,"slot":"even","repeat":false}` | a raw message; `freq` defaults to TX, `slot` (`even`/`odd`/`next`) to `next`. Goes out once Enable TX is on; stops the QSO engine transmitting. Refused with `error` if it would not go out as written |
 | `{"type":"answer","slot":…,"snr":-12,"dt":0.3,"freq":1234,"msg":"CQ K1ABC FN42"}` | answer a decode: the QSO engine takes over, Enable TX on |

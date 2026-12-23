@@ -34,7 +34,7 @@
 //!
 //! * `tx_enable` (text): `{"type":"tx_enable","on":false,"available":true}`: the Enable TX
 //!   switch. `available` is false when this server cannot transmit (no callsign or transmit
-//!   audio configured). Sent after `hello`, on every change, and in reply to `get_tx_enable`.
+//!   audio configured). Sent after `hello`, on every change, and in reply to `get_state`.
 //! * `qso` (text): the QSO state - own call and grid, `progress` (`calling`, `replying`,
 //!   `report`, `roger_report`, `rogers`, `signoff`), `partner`, `calling_cq`, `messages`
 //!   (Tx1..Tx6), `tx_number` (the one queued), `parity` (`even`/`odd`) and `raw` (a queued raw
@@ -51,7 +51,6 @@
 //!   Values are rounded to whole Hz and clamped to 0..=5000. Answered by `freqs`.
 //! * `enable_tx`: `{"type":"enable_tx","on":true}` - the Enable TX switch. Off lets a
 //!   transmission in progress finish.
-//! * `get_tx_enable`: answered with `tx_enable`, to the asking client only.
 //! * `halt`: stop now - cut the audio, unkey, Enable TX off, drop any queued raw message.
 //! * `transmit`: `{"type":"transmit","msg":"CQ N0YPR DN70","freq":1500,"slot":"even","repeat":false}`
 //!   - a raw message of your own. `freq` defaults to the TX frequency, `slot` (`even`, `odd`,
@@ -168,7 +167,6 @@ pub const MAX_FREQ: u32 = 5000;
 enum ClientMsg {
     SetFreq { rx: Option<f64>, tx: Option<f64> },
     EnableTx { on: bool },
-    GetTxEnable,
     GetState,
     Halt,
     Transmit { msg: String, freq: Option<f32>, slot: Option<String>, repeat: Option<bool> },
@@ -259,10 +257,6 @@ impl Shared {
                     }
                 }
                 Ok(())
-            }
-            ClientMsg::GetTxEnable => {
-                let st = self.state.lock().unwrap();
-                return vec![tx_enable_msg(st.tx_enable, station.is_some())];
             }
             ClientMsg::GetState => {
                 let st = self.state.lock().unwrap();
