@@ -4,6 +4,7 @@
 
 use super::{TxEvent, TxScheduler};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,14 +21,14 @@ pub enum TxCommand {
     Halt,
 }
 
-/// A [`TxScheduler`] ticking on its own thread.
+/// A [`TxScheduler`] ticking on its own thread. Shareable between threads (`Sync`).
 ///
 /// It sleeps until the scheduler next has something to do, checking at least every 20 ms so a
 /// [`halt`](Self::halt) takes effect at once. Dropping the runner stops the thread, and the
 /// scheduler's own drop unkeys the transmitter.
 pub struct TxRunner {
     commands: Option<Sender<TxCommand>>,
-    events: Receiver<TxEvent>,
+    events: Mutex<Receiver<TxEvent>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -51,7 +52,7 @@ impl TxRunner {
                 }
             })
             .expect("spawn tx thread");
-        TxRunner { commands: Some(cmd_tx), events: ev_rx, thread: Some(thread) }
+        TxRunner { commands: Some(cmd_tx), events: Mutex::new(ev_rx), thread: Some(thread) }
     }
 
     /// Stop the current transmission now.
@@ -63,12 +64,12 @@ impl TxRunner {
 
     /// Events so far, without waiting.
     pub fn events(&self) -> Vec<TxEvent> {
-        self.events.try_iter().collect()
+        self.events.lock().unwrap().try_iter().collect()
     }
 
     /// Wait up to `timeout` for the next event.
     pub fn next_event(&self, timeout: Duration) -> Option<TxEvent> {
-        self.events.recv_timeout(timeout).ok()
+        self.events.lock().unwrap().recv_timeout(timeout).ok()
     }
 }
 

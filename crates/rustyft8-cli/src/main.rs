@@ -245,6 +245,27 @@ enum Cmd {
         /// Stop after this many seconds (0 = run until interrupted)
         #[arg(long, default_value_t = 0)]
         seconds: u64,
+        /// Your callsign: enables transmitting from the web UI (needs --web and --tx-device or --tx-wav)
+        #[arg(long)]
+        call: Option<String>,
+        /// Your 4-character grid
+        #[arg(long, default_value = "")]
+        grid: String,
+        /// Transmit audio out of this sound-card output ("default" for the system default)
+        #[arg(long)]
+        tx_device: Option<String>,
+        /// Write transmissions to WAV files in this directory instead (testing without a radio)
+        #[arg(long)]
+        tx_wav: Option<String>,
+        /// Key the radio through Hamlib's rigctld at HOST[:PORT]; without it the radio must key on VOX
+        #[arg(long)]
+        rigctld: Option<String>,
+        /// With --rigctld: use data PTT (T 3)
+        #[arg(long)]
+        data_ptt: bool,
+        /// Transmit level, fraction of full scale; set it so the radio's ALC stays at zero
+        #[arg(long, default_value_t = 0.5)]
+        tx_level: f32,
     },
     /// Print the 79 channel tones of a message.
     Tones { message: String },
@@ -434,8 +455,12 @@ fn main() {
             send(&message, freq, &slot, &wav_dir, device.as_deref(), level, rigctld.as_deref(), data_ptt);
         }
         Cmd::Rig { rigctld, freq, mode } => rig(&rigctld, freq, mode.as_deref()),
-        Cmd::Listen { source, file, web, host, port, freq, device, channel, ft4, depth, clock, seconds } => {
-            let opts = ListenOpts { file: file.as_deref(), web: web.as_deref() };
+        Cmd::Listen {
+            source, file, web, host, port, freq, device, channel, ft4, depth, clock, seconds,
+            call, grid, tx_device, tx_wav, rigctld, data_ptt, tx_level,
+        } => {
+            let tx = call.map(|call| TxOpts { call, grid, device: tx_device, wav: tx_wav, rigctld, data_ptt, level: tx_level });
+            let opts = ListenOpts { file: file.as_deref(), web: web.as_deref(), tx };
             listen(&source, &host, port, freq, device.as_deref(), &channel, ft4, depth, &clock, seconds, opts);
         }
         Cmd::Tones { message } => {
@@ -492,6 +517,78 @@ fn main() {
 struct ListenOpts<'a> {
     file: Option<&'a str>,
     web: Option<&'a str>,
+    tx: Option<TxOpts>,
+}
+
+/// `listen`'s transmit options, present when a callsign was given.
+struct TxOpts {
+    call: String,
+    grid: String,
+    device: Option<String>,
+    wav: Option<String>,
+    rigctld: Option<String>,
+    data_ptt: bool,
+    level: f32,
+}
+
+/// Set by Ctrl-C. The first one stops `listen`/`send` cleanly - halting any transmission and
+/// unkeying the radio - and a second exits at once.
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn stop_on_ctrl_c() {
+    use std::sync::atomic::Ordering;
+    let _ = ctrlc::set_handler(|| {
+        if STOP.swap(true, Ordering::SeqCst) {
+            std::process::exit(130);
+        }
+        eprintln!("\nstopping (Ctrl-C again to force)");
+    });
+}
+
+fn stopping() -> bool {
+    STOP.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Build the station that the web UI's transmit commands drive, and the scheduler and runner
+/// that transmit for it.
+fn start_station(t: TxOpts, server: &rustyft8_server::web::WebServer) -> rustyft8_server::station::Station {
+    use rustyft8_server::audio::{soundcard::SoundCardSink, AudioSink, WavSink};
+    use rustyft8_server::qso::QsoConfig;
+    use rustyft8_server::rig::PttMode;
+    use rustyft8_server::station::Station;
+    use rustyft8_server::tx::{system_time, Ptt, TxConfig, TxRunner, TxScheduler, Vox};
+
+    let die = |m: String| -> ! {
+        eprintln!("{m}");
+        std::process::exit(2);
+    };
+    let sink: Box<dyn AudioSink> = match (&t.device, &t.wav) {
+        (Some(_), Some(_)) => die("give --tx-device or --tx-wav, not both".into()),
+        (Some(d), None) => Box::new(
+            SoundCardSink::open(if d == "default" { None } else { Some(d) })
+                .unwrap_or_else(|e| die(format!("{e}\nTry `rustyft8 devices`."))),
+        ),
+        (None, Some(dir)) => Box::new(WavSink::new(dir, 15.0).unwrap_or_else(|e| die(e.to_string()))),
+        (None, None) => die("--call needs --tx-device (or --tx-wav to test without a radio)".into()),
+    };
+    let ptt: Box<dyn Ptt> = match &t.rigctld {
+        Some(addr) => Box::new(open_rigctld(addr).with_ptt_mode(if t.data_ptt { PttMode::Data } else { PttMode::Mic })),
+        None if t.data_ptt => die("--data-ptt needs --rigctld".into()),
+        None => Box::new(Vox),
+    };
+    if !(0.0..=1.0).contains(&t.level) {
+        die("--tx-level must be between 0 and 1".into());
+    }
+    eprintln!("transmit: {} as {}{}; PTT: {}", sink.describe(), t.call.to_uppercase(),
+        if t.grid.is_empty() { String::new() } else { format!(" {}", t.grid.to_uppercase()) }, ptt.describe());
+
+    let cfg = QsoConfig { my_call: t.call.clone(), my_grid: t.grid.to_uppercase(), ..QsoConfig::default() };
+    let w = server.clone();
+    let station = Station::new(cfg, move |ev| w.station_event(&ev), system_time).unwrap_or_else(|e| die(e));
+    server.attach_station(station.clone());
+    let sched = TxScheduler::new(TxConfig { level: t.level, ..TxConfig::default() }, station.source(), sink, ptt);
+    station.attach_runner(TxRunner::spawn(sched, system_time));
+    station
 }
 
 /// Replays a WAV file at real time, forever, stamped with the current system time: a stand-in
@@ -680,6 +777,19 @@ fn listen(
     eprintln!("listening: {}", src.describe());
     eprintln!("mode: {}  depth: {}  clock: {}", if ft4 { "FT4" } else { "FT8" }, depth, clock);
     let web = WebTap::start(opts.web);
+    stop_on_ctrl_c();
+    let station = match (opts.tx, &web) {
+        (None, _) => None,
+        (Some(_), None) => {
+            eprintln!("--call needs --web: transmitting is controlled from the web UI");
+            std::process::exit(2);
+        }
+        (Some(_), Some(_)) if ft4 => {
+            eprintln!("transmitting is FT8 only for now");
+            std::process::exit(2);
+        }
+        (Some(t), Some(w)) => Some(start_station(t, &w.server)),
+    };
     eprintln!("{:>4} {:>5} {:>5}    message", "SNR", "DT", "Hz");
 
     if ft4 {
@@ -698,8 +808,14 @@ fn listen(
         }
     });
 
+    let st = station.clone();
     run_listen(src.as_mut(), seconds, web, move |c, server| {
-        if let Some(server) = server {
+        if let Some(st) = &st {
+            // The QSO steers the decoder as in WSJT-X: own and DX calls for a-priori decoding,
+            // candidates near RX tried first, AP limited to near RX/TX.
+            let (decoder, params) = sd.decoder_and_params_mut();
+            st.apply_to_decoder(decoder, params);
+        } else if let Some(server) = server {
             // The RX/TX frequencies set on the phone steer the decoder as in WSJT-X:
             // candidates near RX are tried first and AP is limited to near RX/TX.
             let f = server.freqs();
@@ -730,6 +846,12 @@ fn listen(
                     .collect();
                 server.send_decodes("FT8", ev.slot_start, web_stage(&ev.stage), &list);
             }
+            if let Some(st) = &st {
+                let rx: Vec<_> = ev.decodes.iter().map(|d| rustyft8_server::qso::Rx::from_decoded(d, ev.slot_start)).collect();
+                if !rx.is_empty() {
+                    st.on_decodes(&rx);
+                }
+            }
         }
         for a in sd.take_adjustments() {
             eprintln!(
@@ -738,6 +860,11 @@ fn listen(
             );
         }
     });
+    if let Some(st) = station {
+        // Never leave the radio keyed on the way out.
+        st.halt();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
 }
 
 use rustyft8_server::audio::AudioChunk;
@@ -765,7 +892,7 @@ where
 
     let start = std::time::Instant::now();
     loop {
-        if seconds > 0 && start.elapsed().as_secs() >= seconds {
+        if (seconds > 0 && start.elapsed().as_secs() >= seconds) || stopping() {
             break;
         }
         match src.next_chunk() {
@@ -953,8 +1080,20 @@ fn send(
         "next" => eprintln!("waiting for the next slot ..."),
         _ => eprintln!("waiting for the next {slot} slot ..."),
     }
+    stop_on_ctrl_c();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
     loop {
-        match runner.next_event(std::time::Duration::from_secs(40)) {
+        if stopping() {
+            runner.halt(); // dropping the runner on return also unkeys
+            let _ = runner.next_event(std::time::Duration::from_secs(1));
+            eprintln!("halted");
+            return;
+        }
+        let ev = runner.next_event(std::time::Duration::from_millis(100));
+        if ev.is_none() && std::time::Instant::now() < deadline {
+            continue;
+        }
+        match ev {
             Some(TxEvent::Keyed { slot_start, message, freq }) => {
                 eprintln!("{}  keyed: {message:?} at {freq} Hz", utc(slot_start))
             }

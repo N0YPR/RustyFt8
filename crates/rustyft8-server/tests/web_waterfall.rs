@@ -63,6 +63,10 @@ fn streams_waterfall_rows() {
         Message::Text(t) => assert_eq!(t.as_str(), r#"{"type":"freqs","rx":1500,"tx":1500}"#),
         m => panic!("expected freqs, got {m:?}"),
     }
+    match ws.read().unwrap() {
+        Message::Text(t) => assert_eq!(t.as_str(), r#"{"type":"tx_enable","on":false,"available":false}"#),
+        m => panic!("expected tx_enable, got {m:?}"),
+    }
 
     // The subscription is registered when the upgrade is handled; wait for it.
     let t0 = Instant::now();
@@ -112,6 +116,7 @@ fn decodes_are_sent_live_and_replayed_to_late_clients() {
     let mut early = connect(&server);
     assert_eq!(read_json(&mut early)["type"], "hello");
     assert_eq!(read_json(&mut early)["type"], "freqs");
+    assert_eq!(read_json(&mut early)["type"], "tx_enable");
     let t0 = Instant::now();
     while server.clients() == 0 {
         assert!(t0.elapsed() < Duration::from_secs(5), "client never registered");
@@ -138,6 +143,7 @@ fn decodes_are_sent_live_and_replayed_to_late_clients() {
     let mut late = connect(&server);
     assert_eq!(read_json(&mut late)["type"], "hello");
     assert_eq!(read_json(&mut late)["type"], "freqs");
+    assert_eq!(read_json(&mut late)["type"], "tx_enable");
     check(&read_json(&mut late));
 }
 
@@ -158,6 +164,7 @@ fn a_client_sets_the_frequencies_and_everyone_hears() {
         assert_eq!(read_json(ws)["type"], "hello");
         let f = read_json(ws);
         assert_eq!((f["rx"].as_u64(), f["tx"].as_u64()), (Some(1500), Some(1500)));
+        assert_eq!(read_json(ws)["type"], "tx_enable");
     }
     wait_for_clients(&server, 2);
 
@@ -183,5 +190,6 @@ fn a_client_sets_the_frequencies_and_everyone_hears() {
     let mut c = connect(&server);
     assert_eq!(read_json(&mut c)["type"], "hello");
     let f = read_json(&mut c);
+    assert_eq!(read_json(&mut c)["type"], "tx_enable");
     assert_eq!((f["rx"].as_u64(), f["tx"].as_u64()), (Some(1234), Some(800)));
 }

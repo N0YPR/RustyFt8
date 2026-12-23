@@ -123,12 +123,35 @@ Server to client:
 | Message | Frame | Content |
 |---|---|---|
 | `hello` | text | `{"type":"hello","protocol":1}`, sent first |
+| `freqs` | text | `{"type":"freqs","rx":1500,"tx":1500}`: the RX/TX audio frequencies, on connect and every change |
+| `tx_enable` | text | `{"type":"tx_enable","on":false,"available":true}`: the Enable TX switch; `available` is false when the server cannot transmit. On connect, every change, and in reply to `get_tx_enable` |
+| `qso` | text | the QSO state: own call/grid, `progress`, `partner`, `calling_cq`, `messages` (Tx1..Tx6), `tx_number`, `parity`, `raw` (a queued raw message). On connect and every change |
+| `tx` | text | a transmission's progress: `event` = `keyed`, `started` (with `late`), `finished`, `halted` or `failed` (with `error`); `slot`, `msg`, `freq` |
+| `logged` | text | a completed QSO: `call`, `grid`, `rpt_sent`, `rpt_rcvd`, `freq`, `my_grid`, `start`, `end` |
+| `error` | text | to the client whose request failed: `{"type":"error","request":"transmit","message":"..."}` |
 | waterfall row | binary, type byte 1 | 20-byte header (time, start Hz, bin Hz) then one byte per bin; layout in `WaterfallRow::encode` |
-| `freqs` | text | `{"type":"freqs","rx":1500,"tx":1500}`: the RX/TX audio frequencies, after `hello` and on every change |
 | `decodes` | text | one per decoder pass that found something: `{"type":"decodes","mode":"FT8","slot":…,"stage":"early","decodes":[{"snr":-12,"dt":0.3,"freq":1234.0,"msg":"CQ K1ABC FN42","ap":0}]}` |
 
-Client to server: `{"type":"set_freq","rx":1234}` (or `tx`, or both) moves RX/TX for everyone;
-the decoder uses RX as WSJT-X does (candidates near it first, AP limited to near RX/TX).
+Client to server:
+
+| Message | Does |
+|---|---|
+| `{"type":"set_freq","rx":1234}` (or `tx`, or both) | moves RX/TX for everyone; RX steers the decoder as in WSJT-X |
+| `{"type":"enable_tx","on":true}` | the Enable TX switch; off lets a transmission in progress finish |
+| `{"type":"get_tx_enable"}` | answered with `tx_enable`, to this client only |
+| `{"type":"halt"}` | stop now: cut the audio, unkey, Enable TX off, drop any queued raw message |
+| `{"type":"transmit","msg":"CQ N0YPR DN70","freq":1500,"slot":"even","repeat":false}` | a raw message; `freq` defaults to TX, `slot` (`even`/`odd`/`next`) to `next`. Goes out once Enable TX is on; stops the QSO engine transmitting. Refused with `error` if it would not go out as written |
+| `{"type":"answer","slot":…,"snr":-12,"dt":0.3,"freq":1234,"msg":"CQ K1ABC FN42"}` | answer a decode: the QSO engine takes over, Enable TX on |
+| `{"type":"call_cq","slot":"next"}` | call CQ, Enable TX on |
+| `{"type":"set_tx_msg","n":3}` | queue Tx1..Tx6 next |
+| `{"type":"abort"}` | forget the current QSO, Enable TX off |
+| `{"type":"get_state"}` | answered with `freqs`, `tx_enable` and `qso`, to this client only |
+
+The raw command and the QSO engine never drive the radio together: queuing a raw message stops
+the engine transmitting, and `answer`/`call_cq` drop a queued raw message. Nothing transmits
+unless Enable TX is on, and nothing at all without a callsign: start the server with
+`--call` (and `--grid`) and a transmit device, or the transmit commands are answered with `error`.
+The station logic is `station::Station`, which knows nothing of the network.
 
 Everything is broadcast, and a slow client (a phone on a poor link) skips waterfall rows rather
 than holding anyone up. Decodes are not lost that way: the server keeps the last five minutes of
@@ -143,6 +166,16 @@ rustyft8 listen --source file --file some_slot.wav --web 0.0.0.0:8080
 
 `--web` works with every `listen` source. The file is looped in real time from the next slot
 boundary, so decodes and the slot lines on the waterfall line up.
+
+To transmit from the web UI, add a callsign and a transmit device (and PTT):
+
+```sh
+rustyft8 listen --source soundcard --device "USB Audio CODEC" --web 0.0.0.0:8080 \
+    --call N0YPR --grid DN70 --tx-device "USB Audio CODEC" --rigctld localhost --tx-level 0.3
+rustyft8 listen --source file --file slot.wav --web 0.0.0.0:8080 --call N0YPR --tx-wav /tmp/tx   # no radio
+```
+
+Ctrl-C halts any transmission and unkeys the radio before exiting (a second Ctrl-C forces it).
 
 ## `tx` - transmitting (experimental)
 

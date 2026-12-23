@@ -16,6 +16,7 @@ path = "src/main.rs"
 rustyft8.workspace = true
 rustyft8-server.workspace = true
 clap.workspace = true
+ctrlc.workspace = true
 
 [lints]
 workspace = true
