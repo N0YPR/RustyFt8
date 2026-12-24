@@ -13,7 +13,7 @@ export function createConnection(url = defaultUrl()) {
   const state = reactive({
     connected: false,
     protocol: null,
-    /** {rx, tx} in Hz, as last broadcast by the server; null until the first one. */
+    /** {rx, tx} in Hz, from the server's last `state`; null until the first one. */
     freqs: null,
     /** Waterfall rows received per second, for the status line. */
     rowRate: 0,
@@ -41,7 +41,9 @@ export function createConnection(url = defaultUrl()) {
       if (typeof ev.data === "string") {
         const msg = JSON.parse(ev.data);
         if (msg.type === "hello") state.protocol = msg.protocol;
-        else if (msg.type === "freqs") state.freqs = { rx: msg.rx, tx: msg.tx };
+        // The server's whole state arrives as one message; the frequencies are what this UI
+        // uses so far.
+        else if (msg.type === "state") state.freqs = { rx: msg.rx, tx: msg.tx };
         else if (msg.type === "decodes") for (const f of decodeListeners) f(msg);
         return;
       }
