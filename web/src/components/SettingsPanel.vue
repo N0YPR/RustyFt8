@@ -24,9 +24,9 @@ defineProps({ settings: Object });
         <option :value="false">Raw</option>
       </select>
       <select v-model="settings.labels" class="form-select form-select-sm" aria-label="callsign labels on the waterfall">
-        <option value="none">No labels</option>
-        <option value="cq">CQ labels</option>
         <option value="all">All labels</option>
+        <option value="cq">CQ labels</option>
+        <option value="none">No labels</option>
       </select>
       <select v-model="settings.mode" class="form-select form-select-sm" aria-label="slot length for the waterfall">
         <option value="FT8">FT8 (15 s)</option>

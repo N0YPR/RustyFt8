@@ -11,23 +11,29 @@ const DEFAULTS = {
   zero: 6,            // dB above the noise floor where colour starts
   palette: "classic",
   smooth: true,
-  labels: "none",     // callsign labels on the waterfall: none, cq, all
+  labels: "all",      // callsign labels on the waterfall: none, cq, all
   mode: "FT8",        // slot period for the waterfall's slot lines: FT8 15 s, FT4 7.5 s
   view: "decodes",    // the phone-sized layout's current view
 };
 
 const KEY = "rustyft8.settings";
+// Bumped when a default changes in a way that should reach browsers that saved the old one.
+// 2: callsign labels on by default (they were off, and every browser saved "none").
+const VERSION = 2;
 
 export function createSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch { /* storage unavailable */ }
+  if ((saved.version ?? 1) < 2) delete saved.labels;
   const s = reactive({ ...DEFAULTS });
   for (const k of Object.keys(DEFAULTS)) {
     if (k in saved && typeof saved[k] === typeof DEFAULTS[k]) s[k] = saved[k];
   }
-  watch(s, () => {
-    try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* storage unavailable */ }
-  }, { deep: true });
+  const save = () => {
+    try { localStorage.setItem(KEY, JSON.stringify({ ...s, version: VERSION })); } catch { /* storage unavailable */ }
+  };
+  watch(s, save, { deep: true });
+  save();
   return s;
 }
 
