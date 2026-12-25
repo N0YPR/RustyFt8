@@ -26,12 +26,52 @@ npm run dev       # open the printed address (also reachable from a phone on the
 
 `RUSTYFT8_SERVER=host:port npm run dev` points the dev server at a different backend.
 
+### Without a radio: the fake server
+
+```sh
+npm run mock      # the UI with instant reload, against a fake server
+```
+
+`mock/station.js` stands in for the RustyFT8 server. It keeps the same `state`, accepts the same
+commands, and follows the server's rules where the UI depends on them: nothing transmits
+without a callsign, identity changes are refused mid-QSO, and frequencies are clamped.
+`npm run mock` wraps it in a websocket on port 8099 (`MOCK_PORT`). The fake streams a
+waterfall, decodes a canned band (`mock/sample.js`) every slot, reports a few PSKReporter spots,
+and keys "transmissions" in the right slots once Enable TX is on. `MOCK_CALL= npm run mock`
+starts it with no callsign, as a fresh server starts.
+
+The fake follows the protocol as documented in `web.rs`; it isn't generated from the server.
+When the protocol changes, change `mock/station.js` with it.
+
+## Tests
+
+```sh
+npm test               # build, then run every browser test in headless Chromium
+npm run test:ui        # Playwright's UI mode: pick tests, watch them run, time-travel the DOM
+npx playwright test qso --headed   # one file, in a visible browser
+npm run features       # check FEATURES.md links every test (-- --fix updates line numbers)
+```
+
+The tests in `tests/` drive the built UI (`dist/`, as the server embeds it) through Playwright.
+Each test gets its own `FakeStation`, wired to the page's `/ws` by Playwright's websocket
+routing, so nothing touches the network and tests run in parallel. A test pushes decodes,
+waterfall rows and PSKReporter reports through the fake, acts as a user would (clicking,
+typing, dragging), and checks both the page and the commands the UI sent
+(`station.commands(type)`, `expectSent`). See `tests/fixtures.js`.
+
+[FEATURES.md](FEATURES.md) lists every UI feature with links to the tests that cover it, and
+says what isn't covered yet. A new feature should come with tests and an entry there;
+`npm run features` (run in CI) fails if a test isn't listed.
+
+First time on a machine: `npx playwright install chromium-headless-shell`. CI runs all of this
+in the `web-ui` job.
+
 ## Layout
 
 * **Tablet and up** (768 px wide or more): everything on one screen. The waterfall runs across the
   top, and the two decode panes and the QSO panel sit below it. From 1200 px the QSO panel moves
   beside the panes.
-* **Phone:** a switch between *Decodes* (both panes and the QSO panel) and *Waterfall*.
+* **Phone:** a switch between *Decodes* (both panes and the QSO panel), *Waterfall* and *Globe*.
 * **The RX/TX bar** stays at the bottom in every layout.
 
 | Path | What it is |

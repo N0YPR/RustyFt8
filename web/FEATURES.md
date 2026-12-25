@@ -1,0 +1,251 @@
+<!-- SPDX-FileCopyrightText: 2026 John Rudolf Lewis (N0YPR) -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
+# RustyFT8 web UI: features and the tests that cover them
+
+This file lists everything the browser UI does, with links to the browser tests that exercise
+each feature. The tests (in [`tests/`](tests/)) run the built UI in headless Chromium against a
+fake server ([`mock/station.js`](mock/station.js)) that speaks the real websocket protocol, so
+each test drives the UI the way a person would and checks both what the page shows and what it
+sent to the server. See [README.md](README.md#tests) for how to run them.
+
+`npm run features` checks that every test is linked here and that every link points at the
+right line. CI runs that check, so this file cannot fall behind the tests. After tests move,
+`npm run features -- --fix` updates the line numbers.
+
+The server owns all state: the UI sends a command and shows what the next `state` message
+says. Most tests therefore check both halves: the command that went out, and the screen after
+the fake server answered.
+
+## Connection
+
+The header's dot is green when connected and red when not. The status text next to it reads
+"connecting…", then "connected, waiting for audio", then the waterfall row rate. After a
+dropped connection the UI reconnects with backoff (1 s, doubling, at most 10 s). The server
+replays recent decodes when the UI reconnects, and the UI doesn't show them twice. A command
+sent while disconnected shows an error notice instead of being lost silently.
+
+- [shows connecting, then connected and waiting for audio](tests/connection.spec.js#L7)
+- [shows the waterfall row rate once rows arrive](tests/connection.spec.js#L12)
+- [reconnects after the server goes away, without duplicating decodes](tests/connection.spec.js#L21)
+- [a command sent while disconnected says so](tests/connection.spec.js#L36)
+
+## Header: own station, dial, clock
+
+**Own station.** The callsign button shows your call and grid, or "set call" on a fresh server.
+Tapping it opens the *My station* dialog (callsign and grid). Saving sends `set_identity`. The
+server checks the values and saves them, and refuses changes mid-QSO; a refusal shows as an
+error notice. Cancel, or tapping outside the dialog, changes nothing.
+
+- [shows own callsign and grid](tests/station.spec.js#L10)
+- [the identity dialog sets callsign and grid on the server](tests/station.spec.js#L14)
+- [Cancel and tapping outside leave the identity unchanged](tests/station.spec.js#L26)
+- [the server refuses an identity change mid-QSO, with a notice](tests/station.spec.js#L37)
+- [asks for a callsign](tests/station.spec.js#L48) (a fresh server)
+
+**Dial.** The radio's dial frequency, in MHz with the band name. It's hidden when the dial is
+unknown. With rig control, tapping it asks for a new frequency in kHz and sends `set_dial`.
+Without rig control it's read-only, shown with a dashed border.
+
+- [shows the dial frequency and band](tests/station.spec.js#L53)
+- [tapping the dial tunes the radio](tests/station.spec.js#L63)
+- [the dial is read-only without rig control](tests/station.spec.js#L70)
+
+**TX pill and clock.** A red **TX** pill shows while transmitting; see the transmit controls
+below. The clock is the UTC time of the newest waterfall row: the server's time, not the
+phone's.
+
+- [the clock follows the waterfall's UTC time](tests/station.spec.js#L76)
+- [the message going out is shown while transmitting](tests/qso.spec.js#L116) (TX pill)
+
+## Waterfall
+
+Three parts, IC-705 style: a frequency scale, the spectrum of the latest row, and the
+waterfall. All three are drawn on canvases from the server's binary rows, about six a
+second.
+
+- [rows are drawn into the waterfall and spectrum](tests/waterfall.spec.js#L18)
+
+**RX and TX flags.** A green RX band and a red TX band show the width of the signal at each
+frequency. Tabs hang from the scale to grab them by. The lower frequency's tab points left and
+the higher one's points right, so the two never cover each other. Tapping the waterfall moves
+TX there, with the signal centred on the tap. Dragging a tab moves that flag: the tab shows the
+frequency in Hz while dragging, and the UI sends updates as you drag (about eight a second), so
+the decoder and other phones follow along.
+
+- [RX and TX flags appear once the first row gives the frequency span](tests/waterfall.spec.js#L25)
+- [tapping the waterfall moves TX, centring the signal on the tap](tests/waterfall.spec.js#L38)
+- [dragging a flag moves it, following along while dragging](tests/waterfall.spec.js#L46)
+
+**Display settings** (the ⚙ button). Range and zero in dB, palette (Classic, Fire, Gray),
+smoothing, callsign labels (all, CQ only, none; all by default), and slot lines for FT8
+(15 s) or FT4 (7.5 s). They're remembered per device. Version 2 of the saved settings turned
+callsign labels back on for browsers that had saved the old "off" default.
+
+- [the settings panel opens and closes](tests/waterfall.spec.js#L66)
+- [display settings apply and are remembered on this device](tests/waterfall.spec.js#L76)
+- [callsign labels are on by default](tests/waterfall.spec.js#L93)
+- [labels saved as off before version 2 are turned back on](tests/waterfall.spec.js#L100)
+
+Not covered by an automated test yet: that the palette, range, smoothing and label settings
+change what's drawn. The tests check that the settings are stored and applied, not the pixels
+they produce.
+
+## Decodes
+
+Two panes, as in WSJT-X.
+
+**Band Activity** shows every decode. Each slot gets a separator with its UTC time and mode,
+and the decodes under it are in frequency order. Later decoder passes for the same slot
+(`final`, `rescue`) add to that slot's group. Each row shows SNR, DT, audio frequency, the
+message, and what the server knows about the sender: distance and country prefix, with the
+country name as a tooltip. The DT and info columns appear from 992 px wide.
+
+**Rx Frequency** shows the decodes within 10 Hz of the RX frequency, which is shown in its
+header.
+
+Highlighting:
+
+- CQs are green.
+- Messages to you (your call is the first word) are red.
+- A-priori decodes get a trailing "a"; rescue decodes get an "r".
+- New decodes flash briefly.
+
+Replayed decodes are skipped. The list follows new decodes unless you've scrolled up.
+
+Tapping a row moves RX to that decode, as double-clicking does in WSJT-X. The ↩ button on a
+row answers that station: it sends `answer` with the decode exactly as received, and the QSO
+engine takes over.
+
+- [Band Activity lists every decode under a slot separator, in frequency order](tests/decodes.spec.js#L11)
+- [a new slot gets its own separator; later passes for the same slot do not](tests/decodes.spec.js#L22)
+- [decodes already shown are not repeated when the server replays them](tests/decodes.spec.js#L30)
+- [CQs, messages to me, a-priori and rescue decodes are marked](tests/decodes.spec.js#L36)
+- [shows distance and country prefix from the server's info](tests/decodes.spec.js#L49)
+- [the info column is hidden on narrower screens](tests/decodes.spec.js#L84)
+- [Rx Frequency shows only decodes within 10 Hz of RX](tests/decodes.spec.js#L57)
+- [tapping a decode moves RX to it](tests/decodes.spec.js#L68)
+- [the reply button answers the decode as received](tests/decodes.spec.js#L75)
+
+Not covered by an automated test yet: the new-decode flash, and auto-scrolling, which follows
+new decodes unless you've scrolled up.
+
+## QSO bar
+
+**Status line.** It shows one of:
+
+- idle;
+- calling CQ, with the slot parity;
+- working a station, with the last step sent ("sent my grid", "sent a report", …);
+- a queued free-text message.
+
+It also shows the message queued next while Enable TX is on, the message going out while
+transmitting ("TX tone" for a tone, "ATU tuning…" while the radio tunes), and the TX audio
+frequency and slot parity.
+
+- [idle, calling CQ, working a station and free text each have a status line](tests/qso.spec.js#L12)
+- [TX frequency and slot parity are shown](tests/qso.spec.js#L25)
+- [the message going out is shown while transmitting](tests/qso.spec.js#L116)
+
+**Step chips.** GRID, RPT, R+RPT, RR73, 73 and CQ are Tx1 to Tx6. Each chip's tooltip shows the
+full message. The queued one is highlighted, and tapping a chip sends `set_tx_msg` to jump the
+QSO ahead or back. Without a partner only CQ is available.
+
+- [step chips show Tx1..Tx6 and jump the QSO to that step](tests/qso.spec.js#L31)
+- [without a partner only the CQ chip is available](tests/qso.spec.js#L44)
+
+**Free text.** Up to 13 characters. Send queues it as a raw message and turns Enable TX on.
+
+- [free text queues a raw message and turns on Enable TX](tests/qso.spec.js#L50)
+
+**Transmit controls.**
+
+- **CQ** calls CQ.
+- **Enable** is WSJT-X's Enable TX.
+- **Halt** cuts the audio and unkeys now; it is always available.
+- **Stop QSO** forgets the partner.
+- **Hold** keeps the TX frequency when answering a station.
+- **Tone** sends a steady tone for setting drive level.
+- **ATU** runs the radio's own tuner; it is shown only with rig control.
+
+Each toggle shows the server's state rather than what was tapped.
+
+- [Enable TX toggles and shows the server's state](tests/qso.spec.js#L62)
+- [Halt stops everything](tests/qso.spec.js#L72)
+- [Stop QSO forgets the partner](tests/qso.spec.js#L81)
+- [Hold TX frequency toggles](tests/qso.spec.js#L89)
+- [Tone keys a steady tone and shows it](tests/qso.spec.js#L97)
+- [ATU starts the radio's tuner, and is only offered with rig control](tests/qso.spec.js#L107)
+
+**When it can't transmit.** Without a callsign, the transmit controls are disabled and the bar
+says why, with a link to the *My station* dialog. Without a transmitter, it says how to start
+the server with one.
+
+- [transmit controls are disabled and say why](tests/qso.spec.js#L125) (no callsign)
+- [says how to attach one](tests/qso.spec.js#L138) (no transmitter)
+
+**Notices.** Errors from the server, including a failed transmission, and logged QSOs show
+briefly at the top of the screen.
+
+- [server errors and logged QSOs appear as notices](tests/qso.spec.js#L144)
+
+## RX/TX frequency bar
+
+The bar along the bottom has the RX and TX audio frequencies with −/+ buttons (10 Hz steps), a
+field to type a value into, and ←Tx / ←Rx buttons to copy one to the other. The server clamps
+values to 0–5000 Hz. Anything that isn't a number is put back.
+
+- [shows RX and TX from the server](tests/frequencies.spec.js#L8)
+- [− and + step by 10 Hz](tests/frequencies.spec.js#L15)
+- [typing a frequency sets it; the server clamps it](tests/frequencies.spec.js#L24)
+- [rubbish typed in is put back](tests/frequencies.spec.js#L34)
+- [←Tx and ←Rx copy one to the other](tests/frequencies.spec.js#L41)
+
+## Globe
+
+The top pane switches between the waterfall and a globe. The choice is remembered, and the
+waterfall keeps drawing while hidden. The globe shows who we hear (decodes that carry a grid)
+in blue, who hears us (PSKReporter spots from the server) in pink, and stations in both lists
+in teal. Each is drawn as a great-circle arc from your grid.
+
+The HUD shows your call and grid, the time window, and PSKReporter's status: waiting, updated
+some minutes ago, or the error from the last query. The legend counts each kind, and tapping a
+legend entry hides or shows that kind. Tapping a station shows its call, grid, distance and,
+for each direction, the SNR, frequency, mode and age.
+
+**Fading.** A new station glows. It stays at full brightness for a minute, then fades, and it
+disappears once it's older than the PSKReporter window (`--psk-minutes`, default 10). This
+applies to decodes and PSKReporter spots alike.
+
+- [the top pane switches between waterfall and globe](tests/globe.spec.js#L18)
+- [the choice of pane is remembered](tests/globe.spec.js#L29)
+- [the HUD shows own station, the window and PSKReporter's status](tests/globe.spec.js#L35)
+- [asks for one](tests/globe.spec.js#L49) (no grid set)
+- [PSKReporter needs one](tests/globe.spec.js#L57) (no callsign set)
+- [counts stations we hear, that hear us, and both](tests/globe.spec.js#L63)
+- [stations older than the window are left out](tests/globe.spec.js#L75)
+- [the legend hides and shows each kind](tests/globe.spec.js#L85)
+- [tapping a station shows what we know about it](tests/globe.spec.js#L95)
+- [the globe is drawn](tests/globe.spec.js#L108)
+- [stations hold full brightness for a minute, fade, then vanish at the window](tests/globe-fade.spec.js#L7)
+
+Not covered by an automated test yet:
+
+- dragging to rotate, and pinch or scroll to zoom;
+- the detailed map layers that load when you zoom in;
+- the ⌖ home button;
+- the glow on new stations as drawn.
+
+## Layout
+
+- **Phone** (under 768 px): Decodes, Waterfall and Globe tabs, one view at a time. The
+  frequency bar stays on screen and nothing scrolls sideways.
+- **Tablet** (768 px and up): the waterfall or globe across the top, with both decode panes and
+  the QSO bar below.
+- **Wide** (1200 px and up): the QSO bar moves beside the decode panes.
+
+- [tabs switch between Decodes, Waterfall and Globe](tests/layout.spec.js#L11)
+- [the desktop pane switch is not shown](tests/layout.spec.js#L30)
+- [the frequency bar stays on screen and nothing scrolls sideways](tests/layout.spec.js#L34)
+- [waterfall, both decode panes and the QSO are on one screen](tests/layout.spec.js#L44)
+- [the QSO sits beside the decode panes](tests/layout.spec.js#L57)

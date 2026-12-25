@@ -1,3 +1,6 @@
 node_modules/
 # Built by `npm run build` (cargo build runs it via the server crate's build.rs).
 dist/
+# Browser tests (`npm test`).
+test-results/
+playwright-report/
