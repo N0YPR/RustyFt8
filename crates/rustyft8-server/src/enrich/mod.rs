@@ -86,6 +86,11 @@ impl Enricher {
         Enricher { cty, my_grid, grids: HashMap::new() }
     }
 
+    /// Change own grid (a UI set it); `None` or invalid: no distances or bearings.
+    pub fn set_my_grid(&mut self, grid: Option<&str>) {
+        self.my_grid = grid.map(|g| g.trim().to_uppercase()).filter(|g| grid_center(g).is_some());
+    }
+
     /// What is known about whoever sent `msg`, or `None` if the sender cannot be told.
     pub fn enrich(&mut self, msg: &str) -> Option<Info> {
         // An unresolved hashed call (`<...>`) is not a callsign the parser accepts; stand in a

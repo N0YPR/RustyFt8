@@ -14,7 +14,8 @@
 //! * **QSO engine:** [`answer`](Station::answer) a decode or [`call_cq`](Station::call_cq), and
 //!   the engine sequences the QSO from the decodes. Either cancels a queued raw message.
 //!
-//! Nothing goes out unless Enable TX is on. [`answer`](Station::answer) and
+//! Nothing goes out without a callsign ([`set_identity`](Station::set_identity), which a UI
+//! can set, and which is saved when a path is given) or unless Enable TX is on. [`answer`](Station::answer) and
 //! [`call_cq`](Station::call_cq) turn it on, as double-clicking a decode or pressing CQ does in
 //! WSJT-X; a raw message needs [`enable_tx`](Station::enable_tx) as well. Turning Enable TX off
 //! lets the current transmission finish; [`halt`](Station::halt) cuts it short and unkeys.
@@ -23,6 +24,7 @@ use crate::qso::{Progress, QsoConfig, QsoEngine, QsoEvent, QsoRecord, Rx};
 use crate::rig::RigControl;
 use crate::tx::{ft8_waveform, TxEvent, TxRequest, TxRunner, TxSource};
 use rustyft8::{Decoder, Params};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -100,6 +102,8 @@ pub struct StationState {
     /// Rig control is attached: the dial can be changed ([`Station::set_dial`]) and the
     /// radio's tuner started ([`Station::atu_tune`]).
     pub rig_control: bool,
+    /// Transmitting is possible: a transmitter is attached and a callsign is set.
+    pub can_transmit: bool,
     pub qso: QsoState,
 }
 
@@ -132,6 +136,8 @@ struct Inner {
     dial: Option<u64>,
     /// Rig control, if any. Its own lock: rig I/O never holds up the station.
     rig: Option<Arc<Mutex<Box<dyn RigControl>>>>,
+    /// Where [`set_identity`](Station::set_identity) saves the callsign and grid, if anywhere.
+    identity_file: Option<PathBuf>,
     /// The state last reported, to report only changes.
     last: Option<StationState>,
 }
@@ -145,17 +151,16 @@ pub struct Station {
 }
 
 impl Station {
-    /// A station for `cfg.my_call` (required: nothing is transmitted without a callsign),
-    /// reporting through `emit`, with `clock` giving corrected UTC (Unix seconds).
+    /// A station for `cfg.my_call` and `cfg.my_grid` (either may be empty: nothing is
+    /// transmitted until a callsign is set), reporting through `emit`, with `clock` giving
+    /// corrected UTC (Unix seconds). An invalid callsign or grid is an error.
     pub fn new(
         cfg: QsoConfig,
         emit: impl Fn(StationEvent) + Send + Sync + 'static,
         clock: impl Fn() -> f64 + Send + Sync + 'static,
     ) -> Result<Station, String> {
-        let call = cfg.my_call.trim().to_uppercase();
-        if call.is_empty() || !crate::qso::looks_like_call(&call) {
-            return Err(format!("{:?} is not a callsign; one is needed to transmit", cfg.my_call));
-        }
+        let (call, grid) = check_identity(&cfg.my_call, &cfg.my_grid)?;
+        let cfg = QsoConfig { my_grid: grid, ..cfg };
         let tx = cfg.tx_freq.round().max(0.0) as u32;
         let engine = QsoEngine::new(QsoConfig { my_call: call, ..cfg });
         let st = Station {
@@ -170,6 +175,7 @@ impl Station {
                 runner: None,
                 dial: None,
                 rig: None,
+                identity_file: None,
                 last: None,
             })),
             emit: Arc::new(emit),
@@ -274,6 +280,54 @@ impl Station {
         qso_state(&self.inner.lock().unwrap())
     }
 
+    /// Own callsign (empty if not set).
+    pub fn my_call(&self) -> String {
+        self.inner.lock().unwrap().engine.config().my_call.clone()
+    }
+
+    /// Own grid (empty if not set).
+    pub fn my_grid(&self) -> String {
+        self.inner.lock().unwrap().engine.config().my_grid.clone()
+    }
+
+    /// Save the callsign and grid to `path` whenever [`set_identity`](Self::set_identity)
+    /// changes them (read back with [`load_identity`]).
+    pub fn save_identity_to(&self, path: impl Into<PathBuf>) {
+        self.inner.lock().unwrap().identity_file = Some(path.into());
+    }
+
+    /// Set own callsign and grid (grid may be empty), as entered in a UI. Takes effect at once
+    /// for the QSO engine, the decoder's a-priori decoding and distances; saved if a path was
+    /// given. Refused mid-QSO: while transmitting, with Enable TX on, or with a partner.
+    pub fn set_identity(&self, call: &str, grid: &str) -> Result<(), String> {
+        let (call, grid) = check_identity(call, grid)?;
+        let file = {
+            let i = self.inner.lock().unwrap();
+            if i.current.is_some() || i.atu_tuning {
+                return Err("transmitting: halt first, then change the callsign".into());
+            }
+            if i.enabled {
+                return Err("turn Enable TX off first, then change the callsign".into());
+            }
+            if !i.engine.dx_call().is_empty() {
+                return Err(format!("in a QSO with {}: finish or abort it first", i.engine.dx_call()));
+            }
+            i.identity_file.clone()
+        };
+        self.with(|i| i.engine.set_identity(&call, &grid));
+        if let Some(path) = file {
+            save_identity(&path, &call, &grid).map_err(|e| format!("set, but not saved to {}: {e}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    fn need_call(&self) -> Result<(), String> {
+        if self.my_call().is_empty() {
+            return Err("set your callsign first".into());
+        }
+        Ok(())
+    }
+
     /// The whole state, as [`StationEvent::State`] reports it.
     pub fn state(&self) -> StationState {
         station_state(&self.inner.lock().unwrap())
@@ -282,7 +336,11 @@ impl Station {
     // ---- commands ------------------------------------------------------------------------
 
     /// Switch Enable TX. Off lets a transmission in progress finish; see [`halt`](Self::halt).
-    pub fn enable_tx(&self, on: bool) {
+    /// Turning it on needs a callsign.
+    pub fn enable_tx(&self, on: bool) -> Result<(), String> {
+        if on {
+            self.need_call()?;
+        }
         self.with(|i| {
             i.enabled = on;
             if i.raw.is_none() {
@@ -293,6 +351,7 @@ impl Station {
                 }
             }
         });
+        Ok(())
     }
 
     /// Stop now: cut the audio, unkey, turn Enable TX off and drop any queued raw message.
@@ -332,6 +391,7 @@ impl Station {
     /// Queue a raw transmission, replacing any other and stopping the QSO engine's. It goes
     /// out once Enable TX is on. Refused if the message would not go out as written.
     pub fn transmit(&self, tx: RawTx) -> Result<(), String> {
+        self.need_call()?;
         let freq = tx.freq.unwrap_or(self.freqs().1 as f32);
         ft8_waveform(&tx.message, freq).map_err(|e| e.to_string())?;
         self.with(|i| {
@@ -343,17 +403,20 @@ impl Station {
 
     /// Answer a decode (a CQ, a call to us, or a message to someone else), as double-clicking
     /// it does in WSJT-X: the engine queues the right reply and Enable TX goes on.
-    pub fn answer(&self, rx: &Rx) {
+    pub fn answer(&self, rx: &Rx) -> Result<(), String> {
+        self.need_call()?;
         self.with(|i| {
             i.raw = None;
             let ev = i.engine.start_qso(rx);
             i.enabled = i.engine.tx_enabled();
             ev
         });
+        Ok(())
     }
 
     /// Call CQ in the given slots (`Next`: whichever comes next), Enable TX on.
-    pub fn call_cq(&self, slots: SlotChoice) {
+    pub fn call_cq(&self, slots: SlotChoice) -> Result<(), String> {
+        self.need_call()?;
         let parity = match slots {
             SlotChoice::Even => 0,
             SlotChoice::Odd => 1,
@@ -368,6 +431,7 @@ impl Station {
             i.engine.call_cq(parity);
             i.enabled = i.engine.tx_enabled();
         });
+        Ok(())
     }
 
     /// Hold the TX frequency (WSJT-X's "Hold Tx Freq"): answering a station moves RX onto it
@@ -386,6 +450,9 @@ impl Station {
             (i.runner.clone(), i.freqs.1 as f32, i.atu_tuning)
         };
         let runner = runner.ok_or("no transmitter is attached")?;
+        if on {
+            self.need_call()?;
+        }
         if on && atu {
             return Err("the radio's tuner is running".into());
         }
@@ -399,6 +466,7 @@ impl Station {
     /// meanwhile. Refused while this server is transmitting, or if the radio cannot do it.
     /// A [`halt`](Self::halt) cannot interrupt the radio's cycle; it ends by itself.
     pub fn atu_tune(&self) -> Result<(), String> {
+        self.need_call()?;
         let rig = self.inner.lock().unwrap().rig.clone().ok_or("no rig control: start the server with --rigctld to use the radio's tuner")?;
         {
             let i = self.inner.lock().unwrap();
@@ -511,7 +579,7 @@ impl Station {
 
     fn tx_for_slot(&self, slot: f64) -> Option<TxRequest> {
         self.with(|i| {
-            if !i.enabled || i.atu_tuning {
+            if !i.enabled || i.atu_tuning || i.engine.config().my_call.is_empty() {
                 return (None, Vec::new());
             }
             if let Some(raw) = &mut i.raw {
@@ -615,6 +683,7 @@ fn station_state(i: &Inner) -> StationState {
         atu_tuning: i.atu_tuning,
         dial: i.dial,
         rig_control: i.rig.is_some(),
+        can_transmit: i.runner.is_some() && !i.engine.config().my_call.is_empty(),
         qso: qso_state(i),
     }
 }
@@ -650,4 +719,42 @@ fn qso_state(i: &Inner) -> QsoState {
         parity: if e.tx_parity() == 0 { "even" } else { "odd" },
         raw: i.raw.as_ref().map(|r| r.message.clone()),
     }
+}
+
+/// Validate and normalise a callsign and grid: both upper-cased; either may be empty; a grid is
+/// 4 or 6 characters.
+fn check_identity(call: &str, grid: &str) -> Result<(String, String), String> {
+    let call = call.trim().to_uppercase();
+    let grid = grid.trim().to_uppercase();
+    if !call.is_empty() && !crate::qso::looks_like_call(&call) {
+        return Err(format!("{call:?} is not a callsign"));
+    }
+    let grid_ok = grid.is_empty()
+        || ((grid.len() == 4 || grid.len() == 6)
+            && crate::qso::is_grid4(&grid[..4])
+            && grid[4..].chars().all(|c| ('A'..='X').contains(&c)));
+    if !grid_ok {
+        return Err(format!("{grid:?} is not a grid square (4 or 6 characters, e.g. DN70 or DN70LQ)"));
+    }
+    Ok((call, grid))
+}
+
+/// Read a callsign and grid saved by [`Station::set_identity`]: `(call, grid)`.
+pub fn load_identity(path: &Path) -> Option<(String, String)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let field = |k: &str| {
+        let key = format!("\"{k}\"");
+        let rest = &text[text.find(&key)? + key.len()..];
+        let rest = &rest[rest.find('"')? + 1..];
+        Some(rest[..rest.find('"')?].to_string())
+    };
+    let (call, grid) = (field("call")?, field("grid").unwrap_or_default());
+    check_identity(&call, &grid).ok()
+}
+
+fn save_identity(path: &Path, call: &str, grid: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, format!("{{\"call\": \"{call}\", \"grid\": \"{grid}\"}}\n"))
 }

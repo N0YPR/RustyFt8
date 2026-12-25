@@ -33,9 +33,9 @@
 //!   radio runs its own tuner cycle; `dial` is the
 //!   radio's dial frequency in Hz (null if unknown), kept up to date from rig control, and
 //!   `rig_control` says whether rig control is attached (`set_dial` and `atu_tune` need it);
-//!   `transmitting` is true from keying to unkeying; `can_transmit` is false when this server
-//!   cannot transmit (no callsign or transmit audio configured), and then `qso` is null.
-//!   `qso` holds own call and grid, `progress` (`calling`, `replying`, `report`,
+//!   `can_transmit` is true when a transmitter is attached and a callsign is set (`qso` is
+//!   null only when the server has no station at all).
+//!   `qso` holds own call and grid (`my_call`, `my_grid`, set by `set_identity`), `progress` (`calling`, `replying`, `report`,
 //!   `roger_report`, `rogers`, `signoff`), `partner`, `calling_cq`, `messages` (Tx1..Tx6),
 //!   `tx_number` (the one queued), `parity` (`even`/`odd`) and `raw` (a queued raw message,
 //!   else null); see [`QsoState`].
@@ -88,6 +88,10 @@
 //! * `atu_tune`: `{"type":"atu_tune"}` - start the radio's own antenna-tuner cycle through rig
 //!   control; the radio keys and stops by itself, `atu_tuning` in `state` meanwhile. Answered
 //!   with `error` if the radio cannot, or while transmitting.
+//! * `set_identity`: `{"type":"set_identity","call":"N0YPR","grid":"DN70"}` - own callsign and
+//!   grid (grid optional, 4 or 6 characters), from the UI; saved for next time. Refused
+//!   mid-QSO (transmitting, Enable TX on, or a partner). Nothing transmits without a callsign:
+//!   until one is set, the transmit commands are answered with `error`.
 //! * `set_dial`: `{"type":"set_dial","hz":14074000}` - tune the radio (needs rig control); the
 //!   new frequency comes back in `state`, read back from the radio.
 //! * `abort`: forget the current QSO, Enable TX off.
@@ -209,6 +213,7 @@ enum ClientMsg {
     SetTxMsg { n: u8 },
     SetHoldTx { on: bool },
     SetDial { hz: f64 },
+    SetIdentity { call: String, grid: Option<String> },
     Tone { on: bool },
     AtuTune,
     Abort,
@@ -263,7 +268,7 @@ impl Catchup {
             Some(s) => tagged("state", serde_json::json!({
                 "rx": s.rx, "tx": s.tx, "tx_enable": s.tx_enable, "hold_tx": s.hold_tx, "transmitting": s.transmitting, "tx_msg": s.tx_msg,
                 "tone": s.tone, "atu_tuning": s.atu_tuning, "dial": s.dial, "rig_control": s.rig_control,
-                "can_transmit": true, "qso": s.qso,
+                "can_transmit": s.can_transmit, "qso": s.qso,
             })),
             None => tagged("state", serde_json::json!({
                 "rx": self.freqs.rx, "tx": self.freqs.tx, "tx_enable": false, "hold_tx": false, "transmitting": false, "tx_msg": null,
@@ -292,9 +297,11 @@ impl Shared {
         let station = self.station();
         let need = |req: &str| -> Result<Station, Vec<Utf8Bytes>> {
             station.clone().ok_or_else(|| {
-                vec![error_msg(req, "this server cannot transmit: start it with a callsign and a transmit device")]
+                vec![error_msg(req, "this server has no station: start it with --web")]
             })
         };
+        // A station refusal, as an error for `req` sent back to this client.
+        let fail = |req: &'static str| move |e: String| vec![error_msg(req, &e)];
         let r: Result<(), Vec<Utf8Bytes>> = match msg {
             ClientMsg::SetFreq { rx, tx } => {
                 match &station {
@@ -306,7 +313,10 @@ impl Shared {
                 Ok(())
             }
             ClientMsg::GetState => return vec![self.state.lock().unwrap().state_msg()],
-            ClientMsg::EnableTx { on } => need("enable_tx").map(|s| s.enable_tx(on)),
+            ClientMsg::EnableTx { on } => need("enable_tx").and_then(|s| s.enable_tx(on).map_err(fail("enable_tx"))),
+            ClientMsg::SetIdentity { call, grid } => {
+                need("set_identity").and_then(|s| s.set_identity(&call, grid.as_deref().unwrap_or("")).map_err(fail("set_identity")))
+            }
             ClientMsg::Halt => {
                 // Halt is honoured whatever else is going on; with no station there is nothing to stop.
                 if let Some(s) = &station {
@@ -319,13 +329,11 @@ impl Shared {
                 s.transmit(RawTx { message: msg, freq, slots, repeat: repeat.unwrap_or(false) })
                     .map_err(|e| vec![error_msg("transmit", &e)])
             }),
-            ClientMsg::Answer { slot, snr, dt, freq, msg } => {
-                need("answer").map(|s| s.answer(&Rx { text: msg, snr, dt, freq, slot_start: slot }))
-            }
+            ClientMsg::Answer { slot, snr, dt, freq, msg } => need("answer")
+                .and_then(|s| s.answer(&Rx { text: msg, snr, dt, freq, slot_start: slot }).map_err(fail("answer"))),
             ClientMsg::CallCq { slot } => need("call_cq").and_then(|s| {
                 let slots = slot_choice(slot.as_deref()).map_err(|e| vec![error_msg("call_cq", &e)])?;
-                s.call_cq(slots);
-                Ok(())
+                s.call_cq(slots).map_err(fail("call_cq"))
             }),
             ClientMsg::SetTxMsg { n } => need("set_tx_msg").and_then(|s| {
                 if !(1..=6).contains(&n) {

@@ -134,6 +134,7 @@ Client to server:
 | Message | Does |
 |---|---|
 | `{"type":"set_freq","rx":1234}` (or `tx`, or both) | moves RX/TX for everyone (answered by `state`); RX steers the decoder as in WSJT-X |
+| `{"type":"set_identity","call":"N0YPR","grid":"DN70"}` | own callsign and grid (grid optional, 4 or 6 characters), from the UI; saved to `~/.rustyft8/station.json` for next time. Refused mid-QSO. Until a callsign is set, nothing transmits and the transmit commands answer `error` |
 | `{"type":"enable_tx","on":true}` | the Enable TX switch; off lets a transmission in progress finish |
 | `{"type":"halt"}` | stop now: cut the audio, unkey, Enable TX off, drop any queued raw message |
 | `{"type":"transmit","msg":"CQ N0YPR DN70","freq":1500,"slot":"even","repeat":false}` | a raw message; `freq` defaults to TX, `slot` (`even`/`odd`/`next`) to `next`. Goes out once Enable TX is on; stops the QSO engine transmitting. Refused with `error` if it would not go out as written |
@@ -147,10 +148,13 @@ Client to server:
 | `{"type":"abort"}` | forget the current QSO, Enable TX off |
 | `{"type":"get_state"}` | answered with `state`, to this client only |
 
+With `--web` there is always a station, so a UI can set the callsign and grid even when the
+server only listens; `can_transmit` in `state` is true once a transmitter is attached
+(`--tx-device` or `--tx-wav`) and a callsign is set. `--call`/`--grid` override the saved ones.
+
 The raw command and the QSO engine never drive the radio together: queuing a raw message stops
 the engine transmitting, and `answer`/`call_cq` drop a queued raw message. Nothing transmits
-unless Enable TX is on, and nothing at all without a callsign: start the server with
-`--call` (and `--grid`) and a transmit device, or the transmit commands are answered with `error`.
+unless Enable TX is on, and nothing at all without a callsign.
 The station logic is `station::Station`, which knows nothing of the network.
 
 Everything is broadcast, and a slow client (a phone on a poor link) skips waterfall rows rather

@@ -474,7 +474,7 @@ fn main() {
             call, grid, cty, tx_device, tx_wav, rigctld, data_ptt, tx_level, hold_tx,
         } => {
             let my_grid = grid.clone();
-            let tx = call.map(|call| TxOpts { call, grid, device: tx_device, wav: tx_wav, rigctld, data_ptt, level: tx_level, hold_tx });
+            let tx = TxOpts { call, grid, device: tx_device, wav: tx_wav, rigctld, data_ptt, level: tx_level, hold_tx };
             let opts = ListenOpts { file: file.as_deref(), web: web.as_deref(), tx, grid: my_grid, cty };
             listen(&source, &host, port, freq, device.as_deref(), &channel, ft4, depth, &clock, seconds, opts);
         }
@@ -532,7 +532,7 @@ fn main() {
 struct ListenOpts<'a> {
     file: Option<&'a str>,
     web: Option<&'a str>,
-    tx: Option<TxOpts>,
+    tx: TxOpts,
     grid: String,
     cty: Option<String>,
 }
@@ -559,9 +559,10 @@ fn make_enricher(grid: &str, cty: Option<&str>) -> rustyft8_server::enrich::Enri
     Enricher::new((!grid.is_empty()).then_some(grid), Some(cty))
 }
 
-/// `listen`'s transmit options, present when a callsign was given.
+/// `listen`'s station options: identity (from the command line, else saved by the UI) and the
+/// transmitter, if any.
 struct TxOpts {
-    call: String,
+    call: Option<String>,
     grid: String,
     device: Option<String>,
     wav: Option<String>,
@@ -591,42 +592,55 @@ fn stopping() -> bool {
 
 /// Build the station that the web UI's transmit commands drive, and the scheduler and runner
 /// that transmit for it.
+/// The station the web UI drives: always present with `--web`, so the UI can set a callsign and
+/// grid; transmitting also needs a transmitter (`--tx-device` or `--tx-wav`).
+///
+/// Identity: `--call`/`--grid` when given, else what the UI last saved (~/.rustyft8/station.json).
 /// `fixed_dial` is the frequency a network receiver was tuned to (Hz), reported read-only
 /// when there is no rig control.
 fn start_station(t: TxOpts, server: &rustyft8_server::web::WebServer, fixed_dial: Option<f64>) -> rustyft8_server::station::Station {
     use rustyft8_server::audio::{soundcard::SoundCardSink, AudioSink, WavSink};
     use rustyft8_server::qso::QsoConfig;
     use rustyft8_server::rig::PttMode;
-    use rustyft8_server::station::Station;
+    use rustyft8_server::station::{load_identity, Station};
     use rustyft8_server::tx::{system_time, Ptt, TxConfig, TxRunner, TxScheduler, Vox};
 
     let die = |m: String| -> ! {
         eprintln!("{m}");
         std::process::exit(2);
     };
-    let sink: Box<dyn AudioSink> = match (&t.device, &t.wav) {
+    let sink: Option<Box<dyn AudioSink>> = match (&t.device, &t.wav) {
         (Some(_), Some(_)) => die("give --tx-device or --tx-wav, not both".into()),
-        (Some(d), None) => Box::new(
+        (Some(d), None) => Some(Box::new(
             SoundCardSink::open(if d == "default" { None } else { Some(d) })
                 .unwrap_or_else(|e| die(format!("{e}\nTry `rustyft8 devices`."))),
-        ),
-        (None, Some(dir)) => Box::new(WavSink::new(dir, 15.0).unwrap_or_else(|e| die(e.to_string()))),
-        (None, None) => die("--call needs --tx-device (or --tx-wav to test without a radio)".into()),
-    };
-    let ptt: Box<dyn Ptt> = match &t.rigctld {
-        Some(addr) => Box::new(open_rigctld(addr).with_ptt_mode(if t.data_ptt { PttMode::Data } else { PttMode::Mic })),
-        None if t.data_ptt => die("--data-ptt needs --rigctld".into()),
-        None => Box::new(Vox),
+        )),
+        (None, Some(dir)) => Some(Box::new(WavSink::new(dir, 15.0).unwrap_or_else(|e| die(e.to_string())))),
+        (None, None) => None,
     };
     if !(0.0..=1.0).contains(&t.level) {
         die("--tx-level must be between 0 and 1".into());
     }
-    eprintln!("transmit: {} as {}{}; PTT: {}", sink.describe(), t.call.to_uppercase(),
-        if t.grid.is_empty() { String::new() } else { format!(" {}", t.grid.to_uppercase()) }, ptt.describe());
+    if t.data_ptt && t.rigctld.is_none() {
+        die("--data-ptt needs --rigctld".into());
+    }
 
-    let cfg = QsoConfig { my_call: t.call.clone(), my_grid: t.grid.to_uppercase(), hold_tx_freq: t.hold_tx, ..QsoConfig::default() };
+    let saved_file = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".rustyft8").join("station.json"));
+    let saved = saved_file.as_deref().and_then(load_identity);
+    let call = t.call.clone().or_else(|| saved.as_ref().map(|s| s.0.clone())).unwrap_or_default();
+    let grid = if t.grid.is_empty() { saved.map(|s| s.1).unwrap_or_default() } else { t.grid.clone() };
+    let cfg = QsoConfig { my_call: call, my_grid: grid, hold_tx_freq: t.hold_tx, ..QsoConfig::default() };
     let w = server.clone();
     let station = Station::new(cfg, move |ev| w.station_event(&ev), system_time).unwrap_or_else(|e| die(e));
+    if let Some(f) = &saved_file {
+        station.save_identity_to(f);
+    }
+    eprintln!(
+        "station: {} {}{}",
+        if station.my_call().is_empty() { "(no callsign yet: set one in the web UI)".to_string() } else { station.my_call() },
+        station.my_grid(),
+        if sink.is_none() { "; no transmitter (--tx-device or --tx-wav to transmit)" } else { "" }
+    );
     // Rig control (dial, the radio's tuner): its own rigctld connection, so PTT keeps the
     // other; the dial is polled so the radio's knob shows up. Without it, a network
     // receiver's frequency, read-only.
@@ -639,8 +653,15 @@ fn start_station(t: TxOpts, server: &rustyft8_server::web::WebServer, fixed_dial
         }
     }
     server.attach_station(station.clone());
-    let sched = TxScheduler::new(TxConfig { level: t.level, ..TxConfig::default() }, station.source(), sink, ptt);
-    station.attach_runner(TxRunner::spawn(sched, system_time));
+    if let Some(sink) = sink {
+        let ptt: Box<dyn Ptt> = match &t.rigctld {
+            Some(addr) => Box::new(open_rigctld(addr).with_ptt_mode(if t.data_ptt { PttMode::Data } else { PttMode::Mic })),
+            None => Box::new(Vox),
+        };
+        eprintln!("transmit: {}; PTT: {}", sink.describe(), ptt.describe());
+        let sched = TxScheduler::new(TxConfig { level: t.level, ..TxConfig::default() }, station.source(), sink, ptt);
+        station.attach_runner(TxRunner::spawn(sched, system_time));
+    }
     station
 }
 
@@ -831,19 +852,20 @@ fn listen(
     eprintln!("mode: {}  depth: {}  clock: {}", if ft4 { "FT4" } else { "FT8" }, depth, clock);
     let web = WebTap::start(opts.web);
     stop_on_ctrl_c();
-    let station = match (opts.tx, &web) {
-        (None, _) => None,
-        (Some(_), None) => {
-            eprintln!("--call needs --web: transmitting is controlled from the web UI");
+    let has_tx = opts.tx.device.is_some() || opts.tx.wav.is_some();
+    let station = match &web {
+        None if has_tx || opts.tx.call.is_some() => {
+            eprintln!("--call and --tx-device need --web: the station is controlled from the web UI");
             std::process::exit(2);
         }
-        (Some(_), Some(_)) if ft4 => {
+        None => None,
+        Some(_) if ft4 && has_tx => {
             eprintln!("transmitting is FT8 only for now");
             std::process::exit(2);
         }
-        (Some(t), Some(w)) => {
+        Some(w) => {
             let fixed_dial = matches!(source, "openwebrx" | "kiwisdr").then_some(freq * 1000.0);
-            Some(start_station(t, &w.server, fixed_dial))
+            Some(start_station(opts.tx, &w.server, fixed_dial))
         }
     };
     eprintln!("{:>4} {:>5} {:>5}    message", "SNR", "DT", "Hz");
@@ -866,7 +888,9 @@ fn listen(
     });
 
     let st = station.clone();
-    let mut enricher = web.as_ref().map(|_| make_enricher(&opts.grid, opts.cty.as_deref()));
+    let mut enricher = web.as_ref().map(|_| {
+        make_enricher(station.as_ref().map(|s| s.my_grid()).as_deref().unwrap_or(&opts.grid), opts.cty.as_deref())
+    });
     run_listen(src.as_mut(), seconds, web, move |c, server| {
         if let Some(st) = &st {
             // The QSO steers the decoder as in WSJT-X: own and DX calls for a-priori decoding,
@@ -889,6 +913,10 @@ fn listen(
                     _ => " a",
                 };
                 println!("{:>4} {:>5.1} {:>5.0} ~  {}{}", d.snr, d.dt, d.freq, d.message, tag);
+            }
+            // Distances follow your grid, which the web UI can change.
+            if let (Some(e), Some(st)) = (enricher.as_mut(), &st) {
+                e.set_my_grid(Some(&st.my_grid()));
             }
             if let Some(server) = server {
                 let list: Vec<_> = ev

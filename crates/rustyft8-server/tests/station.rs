@@ -83,11 +83,56 @@ fn raw(msg: &str, slots: SlotChoice, repeat: bool) -> RawTx {
 }
 
 #[test]
-fn a_callsign_is_required() {
-    for bad in ["", "   ", "HELLO"] {
+fn an_invalid_identity_is_refused_and_no_callsign_means_no_transmitting() {
+    for bad in ["HELLO", "12345"] {
         let cfg = QsoConfig { my_call: bad.into(), ..QsoConfig::default() };
         assert!(Station::new(cfg, |_| {}, || 0.0).is_err(), "{bad:?}");
     }
+    let cfg = QsoConfig { my_grid: "DN7".into(), ..QsoConfig::default() };
+    assert!(Station::new(cfg, |_| {}, || 0.0).is_err(), "a 3-character grid");
+
+    // No callsign yet: allowed, but every way of transmitting is refused.
+    let st = Station::new(QsoConfig { my_call: String::new(), ..QsoConfig::default() }, |_| {}, || EVEN).unwrap();
+    assert_eq!(st.my_call(), "");
+    for e in [
+        st.enable_tx(true).unwrap_err(),
+        st.transmit(raw("CQ N0YPR DN70", SlotChoice::Next, false)).unwrap_err(),
+        st.call_cq(SlotChoice::Next).unwrap_err(),
+        st.answer(&Rx { text: "CQ K1ABC FN42".into(), snr: 0, dt: 0.0, freq: 1000.0, slot_start: EVEN }).unwrap_err(),
+        st.atu_tune().unwrap_err(),
+    ] {
+        assert!(e.contains("callsign"), "{e}");
+    }
+    assert!(!st.state().can_transmit);
+}
+
+#[test]
+fn the_identity_can_be_set_and_is_saved_but_not_mid_qso() {
+    let rec = Rec::default();
+    let st = station(&rec);
+    let file = std::env::temp_dir().join(format!("rustyft8-station-{}.json", std::process::id()));
+    st.save_identity_to(&file);
+
+    st.set_identity("k1abc", "fn42ab").unwrap();
+    let q = st.qso_state();
+    assert_eq!((q.my_call.as_str(), q.my_grid.as_str()), ("K1ABC", "FN42AB"), "upper-cased, in the state");
+    assert_eq!(q.messages[5], "CQ K1ABC FN42", "the messages use the new identity");
+    assert_eq!(rustyft8_server::station::load_identity(&file), Some(("K1ABC".into(), "FN42AB".into())), "saved");
+    let (mut decoder, mut params) = (rustyft8::Decoder::new(), rustyft8::Params::default());
+    st.apply_to_decoder(&mut decoder, &mut params); // a-priori decoding uses the new call
+
+    assert!(st.set_identity("K1ABC", "FN4").unwrap_err().contains("grid"));
+    assert!(st.set_identity("HELLO", "").unwrap_err().contains("callsign"));
+
+    // Mid-QSO it is refused.
+    st.answer(&Rx { text: "CQ W9XYZ EN52".into(), snr: 0, dt: 0.0, freq: 1000.0, slot_start: EVEN }).unwrap();
+    let e = st.set_identity("N0YPR", "DN70").unwrap_err();
+    assert!(e.contains("Enable TX") || e.contains("QSO"), "{e}");
+    st.halt();
+    assert!(st.set_identity("N0YPR", "DN70").unwrap_err().contains("W9XYZ"), "still has a partner");
+    st.abort();
+    st.set_identity("N0YPR", "DN70").unwrap();
+    let _ = std::fs::remove_file(&file);
 }
 
 #[test]
@@ -100,7 +145,7 @@ fn nothing_goes_out_until_enabled_and_a_one_shot_goes_once() {
     run(&mut s, &rec, -1.0, 14.0);
     assert!(rec.played.lock().unwrap().is_empty(), "not enabled: nothing sent");
 
-    st.enable_tx(true);
+    st.enable_tx(true).unwrap();
     run(&mut s, &rec, 14.0, 60.0);
     assert_eq!(sent_slots(&rec), vec![15.0], "once, in the next slot");
     assert!(!st.tx_enabled(), "a one-shot turns Enable TX off when sent");
@@ -114,11 +159,11 @@ fn a_repeating_message_uses_one_parity() {
     let st = station(&rec);
     let mut s = scheduler(&rec, &st);
     st.transmit(raw("CQ N0YPR DN70", SlotChoice::Odd, true)).unwrap();
-    st.enable_tx(true);
+    st.enable_tx(true).unwrap();
     run(&mut s, &rec, -1.0, 75.0);
     assert_eq!(sent_slots(&rec), vec![15.0, 45.0], "odd slots only, until stopped");
     assert!(st.tx_enabled());
-    st.enable_tx(false);
+    st.enable_tx(false).unwrap();
     run(&mut s, &rec, 75.0, 120.0);
     assert_eq!(sent_slots(&rec).len(), 2, "Enable TX off stops it");
 }
@@ -127,7 +172,7 @@ fn a_repeating_message_uses_one_parity() {
 fn raw_and_engine_never_drive_the_radio_together() {
     let rec = Rec::default();
     let st = station(&rec);
-    st.call_cq(SlotChoice::Even);
+    st.call_cq(SlotChoice::Even).unwrap();
     assert!(st.tx_enabled() && st.qso_state().calling_cq);
 
     st.transmit(raw("TNX 73 GL", SlotChoice::Even, false)).unwrap();
@@ -138,7 +183,7 @@ fn raw_and_engine_never_drive_the_radio_together() {
     assert_eq!(played, 1, "the raw message, not the CQ");
     // Answering a decode hands the radio back to the engine and drops the raw message.
     let cq = Rx { text: "CQ K1ABC FN42".into(), snr: -5, dt: 0.1, freq: 1234.0, slot_start: EVEN + 15.0 };
-    st.answer(&cq);
+    st.answer(&cq).unwrap();
     assert_eq!(st.qso_state().raw, None);
     assert_eq!(st.qso_state().partner, "K1ABC");
 }
@@ -151,7 +196,7 @@ fn answering_a_cq_queues_tx1_in_the_other_slots() {
     // K1ABC called CQ in the even slot at EVEN; we answer in the odd one that follows.
     let cq = Rx { text: "CQ K1ABC FN42".into(), snr: -5, dt: 0.1, freq: 1234.0, slot_start: EVEN };
     *rec.now.lock().unwrap() = EVEN + 14.5;
-    st.answer(&cq);
+    st.answer(&cq).unwrap();
     let q = st.qso_state();
     assert_eq!((q.partner.as_str(), q.tx_number, q.parity), ("K1ABC", 1, "odd"));
     assert_eq!(q.messages[0], "K1ABC N0YPR DN70");
@@ -175,12 +220,12 @@ fn hold_tx_keeps_tx_where_it_is_when_answering() {
     st.set_hold_tx(true);
     assert!(st.state().hold_tx, "reported in the state");
     let cq = Rx { text: "CQ K1ABC FN42".into(), snr: -5, dt: 0.1, freq: 1234.0, slot_start: EVEN };
-    st.answer(&cq);
+    st.answer(&cq).unwrap();
     let s = st.state();
     assert_eq!((s.rx, s.tx), (1234, 1500), "RX moves onto the station, TX stays");
     st.set_hold_tx(false);
     st.abort();
-    st.answer(&cq);
+    st.answer(&cq).unwrap();
     assert_eq!(st.state().tx, 1234, "without hold, TX follows");
 }
 
@@ -278,7 +323,7 @@ fn the_radios_tuner_runs_its_cycle_and_holds_off_transmissions() {
     st.attach_rig(Box::new(MockRig::new(Arc::new(Mutex::new(14_074_000.0)), false, true)), Duration::from_secs(60));
     // Something queued to send: it must wait for the tuner.
     st.transmit(raw("CQ N0YPR DN70", SlotChoice::Next, true)).unwrap();
-    st.enable_tx(true);
+    st.enable_tx(true).unwrap();
     st.atu_tune().unwrap();
     assert!(st.state().atu_tuning);
     assert!(st.atu_tune().unwrap_err().contains("already running"));
@@ -328,7 +373,7 @@ fn halt_cuts_the_transmission_and_unkeys_at_once() {
     let sched = TxScheduler::new(TxConfig::default(), st.source(), Box::new(Sink(rec.clone())), Box::new(Key(rec.clone())));
     st.attach_runner(TxRunner::spawn(sched, move || system_time() + shift));
     st.transmit(raw("CQ N0YPR DN70", SlotChoice::Next, true)).unwrap();
-    st.enable_tx(true);
+    st.enable_tx(true).unwrap();
 
     // Wait for the state to say transmitting is `want`.
     let wait = |want: bool| {
@@ -393,10 +438,11 @@ fn the_websocket_drives_the_station() {
         Message::Text(t) => serde_json::from_str::<serde_json::Value>(t.as_str()).unwrap(),
         m => panic!("{m:?}"),
     };
-    // Connect: hello, then the whole state (can_transmit: a station is attached).
+    // Connect: hello, then the whole state. A callsign but no transmitter: cannot transmit yet.
     assert_eq!(read()["type"], "hello");
     let s = read();
-    assert_eq!((s["type"].as_str(), s["can_transmit"].as_bool()), (Some("state"), Some(true)));
+    assert_eq!((s["type"].as_str(), s["can_transmit"].as_bool()), (Some("state"), Some(false)));
+    assert_eq!(s["qso"]["my_call"], "N0YPR");
     drop(read);
 
     let send = |ws: &mut tungstenite::WebSocket<_>, j: &str| ws.send(Message::text(j)).unwrap();
@@ -409,7 +455,7 @@ fn the_websocket_drives_the_station() {
     send(&mut ws, r#"{"type":"get_state"}"#);
     let s = next(&mut ws);
     assert_eq!((s["type"].as_str(), s["tx"].as_u64(), s["tx_enable"].as_bool()), (Some("state"), Some(1500), Some(false)));
-    assert_eq!((s["transmitting"].as_bool(), s["can_transmit"].as_bool()), (Some(false), Some(true)));
+    assert_eq!((s["transmitting"].as_bool(), s["can_transmit"].as_bool()), (Some(false), Some(false)), "no transmitter attached");
     assert_eq!(s["qso"]["my_call"], "N0YPR");
 
     send(&mut ws, r#"{"type":"transmit","msg":"THIS IS FAR TOO LONG FOR FT8"}"#);
@@ -483,7 +529,7 @@ fn a_failed_transmission_is_reported_with_its_reason() {
     let sched = TxScheduler::new(TxConfig::default(), st.source(), Box::new(Sink(rec.clone())), Box::new(Refuses));
     st.attach_runner(TxRunner::spawn(sched, move || system_time() + shift));
     st.transmit(raw("CQ N0YPR DN70", SlotChoice::Next, false)).unwrap();
-    st.enable_tx(true);
+    st.enable_tx(true).unwrap();
 
     let t0 = Instant::now();
     let reason = loop {

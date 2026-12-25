@@ -396,6 +396,14 @@ impl QsoEngine {
         self.reset_repeat_counters();
     }
 
+    /// Change own callsign and grid (regenerating the messages). Meant for between QSOs.
+    pub fn set_identity(&mut self, my_call: &str, my_grid: &str) {
+        self.cfg.my_call = my_call.trim().to_uppercase();
+        self.cfg.my_grid = my_grid.trim().to_uppercase();
+        self.my_base = base_call(&self.cfg.my_call);
+        self.regen();
+    }
+
     /// Stop transmitting; keep the QSO state.
     pub fn stop_tx(&mut self) {
         self.tx_enabled = false;
