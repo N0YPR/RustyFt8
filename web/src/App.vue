@@ -74,11 +74,11 @@ const pick = (d) => conn.setFreq("rx", d.freq);
       <span class="dot" :class="{ live: conn.state.connected }" :title="conn.state.connected ? 'connected' : 'disconnected'"></span>
       <h1>RustyFT8</h1>
       <button type="button" class="ident" :title="'My station: tap to change'" @click="showIdentity = true">
-        {{ myCall || "set call" }}<span v-if="station?.qso?.my_grid" class="grid"> {{ station.qso.my_grid }}</span>
+        {{ myCall || "set call" }}<span v-if="station?.qso?.my_grid" class="grid">{{ " " + station.qso.my_grid }}</span>
       </button>
       <button v-if="dial" type="button" class="dial" :disabled="!station?.rig_control"
         :title="station?.rig_control ? 'Tap to change the dial' : 'Dial (read-only: no rig control)'" @click="changeDial">
-        {{ dial.text }}<span v-if="dial.band" class="band"> {{ dial.band }}</span>
+        {{ dial.text }}<span v-if="dial.band" class="band">{{ " " + dial.band }}</span>
       </button>
       <span v-if="station?.transmitting" class="tx-pill">TX</span>
       <span class="status">{{ status }}</span>

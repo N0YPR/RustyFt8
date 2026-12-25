@@ -75,7 +75,7 @@ function sendFree() {
     </div>
 
     <div class="line ctl">
-      <button type="button" class="btn btn-sm btn-outline-info" :disabled="!can" @click="send('call_cq', { slot: 'next' })">CQ</button>
+      <button type="button" class="btn btn-sm btn-outline-info" :disabled="!can" aria-label="Call CQ" @click="send('call_cq', { slot: 'next' })">CQ</button>
       <button type="button" class="btn btn-sm" :class="st?.tx_enable ? 'btn-warning' : 'btn-outline-warning'" :disabled="!can && !st?.tx_enable"
         :aria-pressed="!!st?.tx_enable" @click="send('enable_tx', { on: !st?.tx_enable })">Enable</button>
       <button type="button" class="btn btn-sm btn-danger" @click="send('halt')">Halt</button>
