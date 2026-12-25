@@ -18,7 +18,8 @@ import GlobeView from "./components/GlobeView.vue";
 import DecodeList from "./components/DecodeList.vue";
 import QsoPanel from "./components/QsoPanel.vue";
 import FreqBar from "./components/FreqBar.vue";
-import SettingsPanel from "./components/SettingsPanel.vue";
+import WaterfallSettings from "./components/WaterfallSettings.vue";
+import GlobeSettings from "./components/GlobeSettings.vue";
 import IdentityDialog from "./components/IdentityDialog.vue";
 import Notices from "./components/Notices.vue";
 
@@ -83,7 +84,8 @@ const pick = (d) => conn.setFreq("rx", d.freq);
       <span v-if="station?.transmitting" class="tx-pill">TX</span>
       <span class="status">{{ status }}</span>
       <span class="clock">{{ clock ? utc(clock) : "--:--:--" }}</span>
-      <button type="button" class="gear" :class="{ on: showSettings }" aria-label="waterfall settings"
+      <!-- Settings for whichever the top pane shows: the waterfall or the globe. -->
+      <button type="button" class="gear" :class="{ on: showSettings }" :aria-label="`${settings.panel} settings`"
         :aria-expanded="showSettings" @click="showSettings = !showSettings">⚙</button>
     </header>
 
@@ -94,7 +96,10 @@ const pick = (d) => conn.setFreq("rx", d.freq);
       </button>
     </nav>
 
-    <SettingsPanel v-if="showSettings" :settings="settings" />
+    <template v-if="showSettings">
+      <GlobeSettings v-if="settings.panel === 'globe'" :settings="settings" />
+      <WaterfallSettings v-else :settings="settings" />
+    </template>
 
     <main class="app-main">
       <section class="wf-pane" :class="{ 'phone-off': settings.view !== 'waterfall' }">
@@ -103,7 +108,7 @@ const pick = (d) => conn.setFreq("rx", d.freq);
           <WaterfallView :conn="conn" :settings="settings" @clock="clock = $event" />
         </div>
         <div class="pane" :class="{ hidden: settings.panel !== 'globe' }">
-          <GlobeView :conn="conn" :store="store" :visible="settings.panel === 'globe'" />
+          <GlobeView :conn="conn" :store="store" :settings="settings" :visible="settings.panel === 'globe'" />
         </div>
         <div class="pane-switch d-none d-md-flex" role="tablist" aria-label="Top pane">
           <button v-for="p in ['waterfall', 'globe']" :key="p" type="button" role="tab" :class="{ on: settings.panel === p }"

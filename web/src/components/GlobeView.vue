@@ -1,15 +1,19 @@
 <!-- SPDX-FileCopyrightText: 2026 John Rudolf Lewis (N0YPR) -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Who we hear (our decodes) and who hears us (PSKReporter), on a globe. -->
+<!-- Who we hear (our decodes), who hears us (PSKReporter) and who we worked this session (the
+     server's logged QSOs), on a globe. What it shows is set in its settings (the gear) or by
+     tapping the legend. -->
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { GlobeRenderer, KINDS } from "../lib/globe.js";
 
-const props = defineProps({ conn: Object, store: Object, visible: Boolean });
+const props = defineProps({ conn: Object, store: Object, settings: Object, visible: Boolean });
 const canvas = ref();
 const selected = ref(null);
-const counts = ref({ rx: 0, tx: 0, both: 0 });
-const shown = ref({ rx: true, tx: true, both: true });
+const counts = ref({ rx: 0, tx: 0, both: 0, qso: 0 });
+// Settings key for each kind; the legend toggles the same ones.
+const KEY = { rx: "globeRx", tx: "globeTx", both: "globeBoth", qso: "globeQso" };
+const shown = computed(() => Object.fromEntries(Object.entries(KEY).map(([k, key]) => [k, props.settings[key]])));
 let globe = null;
 let timer = null;
 
@@ -20,16 +24,25 @@ const windowMin = computed(() => heardby.value?.minutes ?? 10);
 function refresh() {
   if (!globe) return;
   const st = station.value, dial = st?.dial;
-  const heard = [];
+  const heard = [], gridOf = new Map();
+  const cqOnly = props.settings.globeHeard === "cq";
   for (const e of props.store.band) {
     const i = e.info;
     if (e.sep || !i || i.pos !== "grid" || !i.grid) continue;
+    gridOf.set(i.call, i.grid);
+    if (cqOnly && !/^CQ /.test(e.msg)) continue;
     heard.push({ call: i.call, grid: i.grid, snr: e.snr, freq: dial ? dial + e.freq : null, mode: e.mode || "FT8", time: e.slot });
   }
+  // A QSO is placed by the grid it carried, else by one heard from that station.
+  const qsos = props.conn.state.logged
+    .map((q) => ({ call: q.call, grid: q.grid || gridOf.get(q.call), time: q.end, rpt_sent: q.rpt_sent, rpt_rcvd: q.rpt_rcvd,
+      freq: dial ? dial + q.freq : null, mode: "FT8" }))
+    .filter((q) => q.grid);
   globe.setData({
     home: st?.qso?.my_grid ? { call: st.qso.my_call, grid: st.qso.my_grid } : null,
     heard,
     heardBy: heardby.value?.spots ?? [],
+    qsos,
     now: Date.now() / 1000,
     windowMin: windowMin.value,
   });
@@ -38,6 +51,7 @@ function refresh() {
 
 onMounted(() => {
   globe = new GlobeRenderer(canvas.value, { onSelect: (s) => (selected.value = s) });
+  globe.setShow(shown.value);
   refresh();
   // Keep the fade moving (ages are worked out on each draw), and re-gather the data now and
   // then so stations past the window leave the counts too.
@@ -47,12 +61,14 @@ onMounted(() => {
 onBeforeUnmount(() => { clearInterval(timer); globe?.destroy(); });
 watch(() => props.store.band.length, refresh);
 watch(heardby, refresh);
+watch(() => props.conn.state.logged.length, refresh);
+watch(() => props.settings.globeHeard, refresh);
+watch(shown, (v) => globe?.setShow(v));
 watch(() => [station.value?.qso?.my_grid, station.value?.qso?.my_call, station.value?.dial], refresh);
 watch(() => props.visible, (v) => { if (v) requestAnimationFrame(() => globe?.resize()); });
 
 function toggle(k) {
-  globe.toggle(k);
-  shown.value = { ...globe.show };
+  props.settings[KEY[k]] = !props.settings[KEY[k]];
 }
 
 const ago = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "just now" : `${m} min ago`; };
@@ -75,7 +91,8 @@ const pskStatus = computed(() => {
       <span class="dim">{{ pskStatus }}</span>
     </div>
     <div class="panel legend">
-      <button v-for="k in ['rx', 'tx', 'both']" :key="k" type="button" :class="{ off: !shown[k] }" @click="toggle(k)">
+      <button v-for="k in ['rx', 'tx', 'both', 'qso']" :key="k" type="button" :class="{ off: !shown[k] }"
+        :aria-pressed="shown[k]" @click="toggle(k)">
         <i :style="{ background: `rgb(${KINDS[k].rgb})` }"></i>{{ KINDS[k].label }} <b>{{ counts[k] }}</b>
       </button>
     </div>
@@ -83,6 +100,8 @@ const pskStatus = computed(() => {
       <b>{{ selected.call }}</b>&nbsp; {{ selected.grid }} · {{ Math.round(selected.km).toLocaleString() }} km
       <div v-if="selected.rx">We hear them: <span :style="{ color: snrColor(selected.rx.snr) }">{{ selected.rx.snr }} dB</span>
         · {{ mhz(selected.rx.freq) }} {{ selected.rx.mode }} · {{ ago(selected.rx.time) }}</div>
+      <div v-if="selected.qso">Worked: sent {{ selected.qso.rpt_sent ?? "?" }}, rcvd {{ selected.qso.rpt_rcvd ?? "?" }}
+        · {{ ago(selected.qso.time) }}</div>
       <div v-if="selected.tx">They hear us: <span :style="{ color: snrColor(selected.tx.snr) }">{{ selected.tx.snr }} dB</span>
         · {{ mhz(selected.tx.freq) }} {{ selected.tx.mode }} · {{ ago(selected.tx.time) }}</div>
     </div>

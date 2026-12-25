@@ -45,6 +45,7 @@ export class FakeStation {
     this.partnerSnr = null;
     this.partner = null; // {call, grid, rptSent, rptRcvd, freq, started} while working someone
     this.history = [];   // decodes messages, replayed to new clients as the server does
+    this.loggedHistory = []; // logged QSOs, likewise
     this.heardby = null;
     this.regenerate();
   }
@@ -58,6 +59,7 @@ export class FakeStation {
     send(this.stateMsg());
     for (const m of this.history) send(m);
     if (this.heardby) send(this.heardby);
+    for (const m of this.loggedHistory) send({ ...m, replay: true });
     return {
       message: (text) => this.handle(JSON.parse(text), send),
       close: () => this.clients.delete(send),
@@ -120,8 +122,11 @@ export class FakeStation {
     this.broadcast(this.heardby);
   }
 
+  /** A completed QSO: sent to everyone, and replayed (marked `replay`) to clients that connect. */
   logged(fields) {
-    this.broadcast({ type: "logged", ...fields });
+    const msg = { type: "logged", ...fields };
+    this.loggedHistory.push(msg);
+    this.broadcast(msg);
   }
 
   // --- what the server accepts ----------------------------------------------------------

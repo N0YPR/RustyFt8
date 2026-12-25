@@ -90,7 +90,7 @@ the decoder and other phones follow along.
 - [tapping the waterfall moves TX, centring the signal on the tap](tests/waterfall.spec.js#L58)
 - [dragging a flag moves it, following along while dragging](tests/waterfall.spec.js#L66)
 
-**Display settings** (the ⚙ button). Range and zero in dB, palette (Classic, Fire, Gray),
+**Display settings** (the ⚙ button, while the waterfall is showing). Range and zero in dB, palette (Classic, Fire, Gray),
 smoothing, callsign labels (all, CQ only, none; all by default), and slot lines for FT8
 (15 s) or FT4 (7.5 s). A callsign label sits just right of its signal, halfway down the
 transmission. A label that would overlap another in the same period is left out. They're remembered per device. Version 2 of the saved settings turned
@@ -268,6 +268,19 @@ some minutes ago, or the error from the last query. The legend counts each kind,
 legend entry hides or shows that kind. Tapping a station shows its call, grid, distance and,
 for each direction, the SNR, frequency, mode and age.
 
+**QSOs.** Stations worked this session are gold, with a ring around the dot and a solid arc.
+They stay all session rather than fading with the window. A station worked is shown as a QSO
+even while it's still heard. A QSO is placed by the grid it carried, or else by a decode
+heard from that station. Tapping one shows the reports exchanged. The server replays the
+session's QSOs (those logged since it started) to every client that connects, marked as
+replays, so a phone that slept or reloaded still has them and doesn't announce them again.
+
+**What it shows.** With the globe showing, the ⚙ opens the globe's settings; with the
+waterfall showing, it opens the waterfall's. The globe settings are checkboxes for QSO, Heard,
+Heard me (PSKReporter) and Both, plus whether "Heard" means every decode or only CQs. The
+legend's buttons switch the same checkboxes. Everything is remembered per device, so "only
+this session's QSOs" is just QSO ticked and everything else unticked.
+
 **Fading.** A new station glows. It stays at full brightness for a minute, then fades, and it
 disappears once it's older than the PSKReporter window (`--psk-minutes`, default 10). This
 applies to decodes and PSKReporter spots alike.
@@ -281,6 +294,14 @@ applies to decodes and PSKReporter spots alike.
 - [stations older than the window are left out](tests/globe.spec.js#L75)
 - [the legend hides and shows each kind](tests/globe.spec.js#L85)
 - [tapping a station shows what we know about it](tests/globe.spec.js#L95)
+- [the gear opens the settings for whichever pane is showing](tests/globe.spec.js#L120)
+- [completed QSOs are counted and shown all session, past the window](tests/globe.spec.js#L131)
+- [a station worked is drawn as a QSO even while we still hear it](tests/globe.spec.js#L139)
+- [tapping a QSO shows the reports exchanged](tests/globe.spec.js#L148)
+- [a QSO without a grid is placed by a decode from that station](tests/globe.spec.js#L157)
+- [are replayed by the server, shown, and not announced again](tests/globe.spec.js#L167) (QSOs logged before the page opened)
+- [the settings choose what is shown, and the legend switches the same settings](tests/globe.spec.js#L181)
+- [Only CQs leaves out stations heard working someone else](tests/globe.spec.js#L198)
 - [the globe is drawn](tests/globe.spec.js#L108)
 - [stations hold full brightness for a minute, fade, then vanish at the window](tests/globe-fade.spec.js#L7)
 

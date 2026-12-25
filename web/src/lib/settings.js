@@ -15,6 +15,12 @@ const DEFAULTS = {
   mode: "FT8",        // slot period for the waterfall's slot lines: FT8 15 s, FT4 7.5 s
   view: "decodes",    // the phone-sized layout's current view
   panel: "waterfall", // what the top pane shows: waterfall or globe
+  // The globe: which stations to show.
+  globeHeard: "all",  // stations we hear: every decode, or only those calling CQ
+  globeRx: true,      // we hear them
+  globeTx: true,      // they hear us (PSKReporter)
+  globeBoth: true,    // both
+  globeQso: true,     // worked this session
 };
 
 const KEY = "rustyft8.settings";

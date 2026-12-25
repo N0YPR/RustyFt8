@@ -27,12 +27,13 @@ export function intensity(ageMin, windowMin) {
 }
 const nowSec = () => Date.now() / 1000;
 
-export const KINDS = { // drawn in this order, so two-way contacts end up on top
+export const KINDS = { // drawn in this order, so two-way contacts and QSOs end up on top
   tx: { label: "Heard me", rgb: "236,72,153" },
   rx: { label: "Heard", rgb: "80,140,255" },
   both: { label: "Both", rgb: "45,212,191" },
+  qso: { label: "QSO", rgb: "250,204,21" },
 };
-const KIND_RANK = { tx: 0, rx: 1, both: 2 };
+const KIND_RANK = { tx: 0, rx: 1, both: 2, qso: 3 };
 
 // zoom 1 = whole globe on screen; the detailed outlines only load when zoomed in.
 const LAYER_DEFS = [
@@ -100,7 +101,7 @@ export class GlobeRenderer {
     this.home = null;
     this.stations = [];
     this.selected = null;
-    this.show = { rx: true, tx: true, both: true };
+    this.show = { rx: true, tx: true, both: true, qso: true };
     this.windowMin = 10;
     this.W = this.H = this.cx = this.cy = this.baseR = 0;
     this.dirty = false;
@@ -118,23 +119,24 @@ export class GlobeRenderer {
 
   /**
    * home: {call, grid} or null. heard / heardBy: spots {call, grid, snr, freq, mode, time}
-   * (heard = we decoded them, heardBy = they decoded us). now: Unix seconds the ages are
-   * measured from. windowMin: stations older than this are left out.
+   * (heard = we decoded them, heardBy = they decoded us). qsos: stations worked this session
+   * {call, grid, time, rpt_sent, rpt_rcvd, freq}, shown whatever their age. now: Unix seconds
+   * the ages are measured from. windowMin: heard stations older than this are left out.
    */
-  setData({ home, heard, heardBy, now, windowMin }) {
+  setData({ home, heard, heardBy, qsos = [], now, windowMin }) {
     this.windowMin = windowMin || 10;
     const hp = home && gridToLatLon(home.grid);
     if (!hp) { this.home = null; this.stations = []; this.requestDraw(); return; }
     this.home = { call: home.call || "", grid: home.grid, lat: hp[0], lon: hp[1] };
     if (!this.centred) { this.view.lat = hp[0]; this.view.lon = hp[1]; this.centred = true; }
     const byCall = new Map();
-    for (const [dir, list] of [["rx", heard], ["tx", heardBy]]) {
+    for (const [dir, list] of [["rx", heard], ["tx", heardBy], ["qso", qsos]]) {
       for (const sp of list || []) {
-        if (!sp.call || now - sp.time > this.windowMin * 60) continue;
+        if (!sp.call || (dir !== "qso" && now - sp.time > this.windowMin * 60)) continue;
         const p = gridToLatLon(sp.grid); if (!p) continue;
         const call = String(sp.call).toUpperCase();
         let st = byCall.get(call);
-        if (!st) byCall.set(call, st = { call, grid: sp.grid, lat: p[0], lon: p[1], rx: null, tx: null, time: 0 });
+        if (!st) byCall.set(call, st = { call, grid: sp.grid, lat: p[0], lon: p[1], rx: null, tx: null, qso: null, time: 0 });
         if (String(sp.grid).length > String(st.grid).length) Object.assign(st, { grid: sp.grid, lat: p[0], lon: p[1] });
         if (!st[dir] || sp.time > st[dir].time) st[dir] = { ...sp, age: (now - sp.time) / 60 };
         st.time = Math.max(st.time, sp.time);
@@ -143,7 +145,7 @@ export class GlobeRenderer {
     }
     const h = [this.home.lat, this.home.lon];
     this.stations = [...byCall.values()].map((st) => ({
-      ...st, kind: st.rx && st.tx ? "both" : st.rx ? "rx" : "tx",
+      ...st, kind: st.qso ? "qso" : st.rx && st.tx ? "both" : st.rx ? "rx" : "tx",
       arc: greatCircle(h, [st.lat, st.lon]), km: distKm(h, [st.lat, st.lon]),
     }));
     if (this.selected) this.select(this.stations.find((s) => s.call === this.selected.call && this.show[s.kind]) || null);
@@ -151,7 +153,7 @@ export class GlobeRenderer {
   }
 
   counts() {
-    const n = { rx: 0, tx: 0, both: 0 };
+    const n = { rx: 0, tx: 0, both: 0, qso: 0 };
     for (const st of this.stations) n[st.kind]++;
     return n;
   }
@@ -161,8 +163,9 @@ export class GlobeRenderer {
     this.requestDraw();
   }
 
-  toggle(kind) {
-    this.show[kind] = !this.show[kind];
+  /** Which kinds to draw: {rx, tx, both, qso} booleans. */
+  setShow(show) {
+    this.show = { ...this.show, ...show };
     if (this.selected && !this.show[this.selected.kind]) this.select(null);
     this.requestDraw();
   }
@@ -251,12 +254,14 @@ export class GlobeRenderer {
     if (!this.home) return;
 
     const now = nowSec();
-    for (const st of this.stations) { st.screen = null; st.age = (now - st.time) / 60; st.alpha = intensity(st.age, this.windowMin); }
+    for (const st of this.stations) { // a QSO stays at full strength all session
+      st.screen = null; st.age = (now - st.time) / 60; st.alpha = st.qso ? 1 : intensity(st.age, this.windowMin);
+    }
     const visible = this.stations.filter((s) => this.show[s.kind] && (s.alpha > 0 || s === this.selected));
     const sorted = visible.sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind] || a.time - b.time);
     for (const st of sorted) { // arcs, oldest first so fresh ones sit on top
       ctx.beginPath(); this.strokeLine(st.arc, false);
-      ctx.lineWidth = st === this.selected ? 2.4 : st.age <= NEW_MIN ? 1.8 : 1.3;
+      ctx.lineWidth = st === this.selected ? 2.4 : st.qso ? 2 : st.age <= NEW_MIN ? 1.8 : 1.3;
       ctx.strokeStyle = st === this.selected ? "rgba(230,247,255,.95)" : `rgba(${KINDS[st.kind].rgb},${0.9 * st.alpha})`;
       ctx.stroke();
     }
@@ -275,6 +280,10 @@ export class GlobeRenderer {
       }
       ctx.beginPath(); ctx.arc(x, y, st === this.selected ? r + 1.5 : r, 0, 2 * Math.PI);
       ctx.fillStyle = `rgb(${KINDS[st.kind].rgb})`; ctx.fill();
+      if (st.qso) { // worked: a ring around the dot
+        ctx.beginPath(); ctx.arc(x, y, r + 3, 0, 2 * Math.PI);
+        ctx.lineWidth = 1.5; ctx.strokeStyle = "#fff6c2"; ctx.stroke();
+      }
       if (labels || st === this.selected) { ctx.fillStyle = "#cfeeff"; ctx.fillText(st.call, x + 6, y - 5); }
       ctx.globalAlpha = 1;
     }

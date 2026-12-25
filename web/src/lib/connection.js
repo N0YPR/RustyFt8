@@ -19,6 +19,8 @@ export function createConnection(url = defaultUrl()) {
     station: null,
     /** Who heard us, from PSKReporter (the server's last `heardby`); null until one. */
     heardby: null,
+    /** This session's QSOs, oldest first: the server's `logged` messages (replayed on connect). */
+    logged: [],
     /** Notices to show briefly: {id, kind: "error"|"logged", text}. */
     notices: [],
     /** Waterfall rows received per second, for the status line. */
@@ -54,7 +56,12 @@ export function createConnection(url = defaultUrl()) {
           state.station = msg;
         } else if (msg.type === "heardby") state.heardby = msg;
         else if (msg.type === "error") notice("error", msg.message);
-        else if (msg.type === "logged") notice("logged", `Logged ${msg.call}${msg.grid ? " " + msg.grid : ""}: sent ${msg.rpt_sent ?? "?"}, rcvd ${msg.rpt_rcvd ?? "?"}`);
+        else if (msg.type === "logged") {
+          // The server replays the session's QSOs on every connect: keep each once, and only
+          // announce the live ones.
+          if (!state.logged.some((q) => q.call === msg.call && q.end === msg.end)) state.logged.push(msg);
+          if (!msg.replay) notice("logged", `Logged ${msg.call}${msg.grid ? " " + msg.grid : ""}: sent ${msg.rpt_sent ?? "?"}, rcvd ${msg.rpt_rcvd ?? "?"}`);
+        }
         else if (msg.type === "decodes") for (const f of decodeListeners) f(msg);
         return;
       }
