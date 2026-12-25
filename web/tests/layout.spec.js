@@ -2,8 +2,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Responsive layout: phone (one view at a time), tablet (all on one screen), wide (QSO beside).
 import { test, expect } from "./fixtures.js";
+import { rowBins } from "../mock/sample.js";
 
 const visible = (page, sel) => page.locator(sel).first().isVisible();
+
+// Each waterfall row is 0.75 CSS px whatever the screen, so a 15 s slot (93.75 rows at 6.25
+// rows/s) is ~70 px; the pane shows as much of the 1600-row history as fits.
+async function expectSlotHeight(page, station) {
+  station.row(rowBins());
+  const water = page.locator(".wf-water");
+  await expect(water).toBeVisible();
+  await expect.poll(() => water.evaluate((c) => c.height)).toBe(1600);
+  const { css, rows } = await water.evaluate((c) => ({ css: c.getBoundingClientRect().height, rows: c.height }));
+  expect(css / rows).toBeCloseTo(0.75, 3);
+  expect(15 * 6.25 * (css / rows)).toBeCloseTo(70.3, 0);
+}
 
 test.describe("phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
@@ -25,6 +38,20 @@ test.describe("phone", () => {
 
     await tabs.nth(0).tap();
     await expect(page.locator(".qso")).toBeVisible();
+  });
+
+  test("double-tapping a decode answers it", async ({ page, station }) => {
+    station.decodes([{ snr: -5, dt: 0.1, freq: 900, msg: "CQ K1ABC FN42" }]);
+    const row = page.getByRole("log", { name: "Band Activity" }).locator(".dl-row");
+    await row.tap();
+    await row.tap();
+    await expect.poll(() => station.commands("answer").length).toBe(1);
+    expect(station.commands("answer")[0].msg).toBe("CQ K1ABC FN42");
+  });
+
+  test("a waterfall slot is the same height as on a big screen; more of them fit", async ({ page, station }) => {
+    await page.locator(".phone-tabs").getByRole("tab", { name: "Waterfall" }).tap();
+    await expectSlotHeight(page, station);
   });
 
   test("the desktop pane switch is not shown", async ({ page, station }) => {
@@ -54,6 +81,10 @@ test.describe("tablet", () => {
 });
 
 test.describe("wide", () => {
+  test("a waterfall slot is ~70 px tall", async ({ page, station }) => {
+    await expectSlotHeight(page, station);
+  });
+
   test("the QSO sits beside the decode panes", async ({ page, station }) => {
     const panes = await page.locator(".decode-panes").boundingBox();
     const qso = await page.locator(".qso").boundingBox();

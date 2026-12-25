@@ -35,9 +35,15 @@ npm run mock      # the UI with instant reload, against a fake server
 `mock/station.js` stands in for the RustyFT8 server. It keeps the same `state`, accepts the same
 commands, and follows the server's rules where the UI depends on them: nothing transmits
 without a callsign, identity changes are refused mid-QSO, and frequencies are clamped.
-`npm run mock` wraps it in a websocket on port 8099 (`MOCK_PORT`). The fake streams a
-waterfall, decodes a canned band (`mock/sample.js`) every slot, reports a few PSKReporter spots,
-and keys "transmissions" in the right slots once Enable TX is on. While it transmits, the
+It also sequences QSOs as the server's engine does with its defaults. `npm run mock` wraps it in
+a websocket on port 8099 (`MOCK_PORT`). The fake streams a waterfall, decodes a canned band
+(`mock/sample.js`) every slot, reports a few PSKReporter spots, and keys "transmissions" in the
+right slots once Enable TX is on.
+
+The stations on the band (`mock/band.js`) work you. Double-tap a CQ and that station sends you
+a report in the next slot, then RR73. Call CQ and now and then someone answers (K1SIM, W7QRP
+and others). About one message in seven isn't heard, so you see the engine repeat itself as it
+would on the air. While it transmits, the
 waterfall goes quiet except for our own signal at the TX frequency (the receiver is muted), and
 that slot decodes nothing. `MOCK_CALL= npm run mock`
 starts it with no callsign, as a fresh server starts.

@@ -64,6 +64,12 @@ Three parts, IC-705 style: a frequency scale, the spectrum of the latest row, an
 waterfall. All three are drawn on canvases from the server's binary rows, about six a
 second.
 
+Every row is the same height on screen (0.75 CSS px), so a 15 s slot is about 70 px tall on a
+phone or a desktop. A taller pane shows more slots rather than taller ones.
+
+- [a waterfall slot is ~70 px tall](tests/layout.spec.js#L84)
+- [a waterfall slot is the same height as on a big screen; more of them fit](tests/layout.spec.js#L52) (phone)
+
 It always shows 0–3000 Hz, an SSB passband, so 1500 Hz is in the middle at any screen width.
 Rows from the server are cropped to that range; the server sends 0–3500 Hz.
 
@@ -106,7 +112,8 @@ message, and what the server knows about the sender: distance and country prefix
 country name as a tooltip. The DT and info columns appear from 992 px wide.
 
 **Rx Frequency** shows the decodes within 10 Hz of the RX frequency, which is shown in its
-header.
+header, plus any message addressed to you at any frequency (a reply to your CQ, say), as in
+WSJT-X.
 
 Highlighting:
 
@@ -117,19 +124,25 @@ Highlighting:
 
 Replayed decodes are skipped. The list follows new decodes unless you've scrolled up.
 
-Tapping a row moves RX to that decode, as double-clicking does in WSJT-X. The ↩ button on a
-row answers that station: it sends `answer` with the decode exactly as received, and the QSO
-engine takes over.
+Tapping a row moves RX to that decode. Double-tapping or double-clicking a row answers that
+station, as double-clicking does in WSJT-X, and so does the ↩ button on the row. Either way
+the UI sends `answer` with the decode exactly as received, and the QSO engine takes over. A
+double tap is detected as two taps on the same row within 400 ms, because phones don't
+reliably send `dblclick`. The rows don't zoom on a double tap.
 
 - [Band Activity lists every decode under a slot separator, in frequency order](tests/decodes.spec.js#L11)
 - [a new slot gets its own separator; later passes for the same slot do not](tests/decodes.spec.js#L22)
 - [decodes already shown are not repeated when the server replays them](tests/decodes.spec.js#L30)
 - [CQs, messages to me, a-priori and rescue decodes are marked](tests/decodes.spec.js#L36)
 - [shows distance and country prefix from the server's info](tests/decodes.spec.js#L49)
-- [the info column is hidden on narrower screens](tests/decodes.spec.js#L84)
+- [the info column is hidden on narrower screens](tests/decodes.spec.js#L89)
 - [Rx Frequency shows only decodes within 10 Hz of RX](tests/decodes.spec.js#L57)
-- [tapping a decode moves RX to it](tests/decodes.spec.js#L68)
-- [the reply button answers the decode as received](tests/decodes.spec.js#L75)
+- [messages to me are in Rx Frequency wherever they are](tests/decodes.spec.js#L68)
+- [double-clicking a decode answers it](tests/decodes.spec.js#L121)
+- [two taps on different decodes are not a double-tap](tests/decodes.spec.js#L129)
+- [double-tapping a decode answers it](tests/layout.spec.js#L43) (phone, touch)
+- [tapping a decode moves RX to it](tests/decodes.spec.js#L73)
+- [the reply button answers the decode as received](tests/decodes.spec.js#L80)
 
 **What we transmit** is listed in Rx Frequency too, as in WSJT-X: one yellow line per
 transmission, in the slot it went out, with "Tx" in place of the SNR, plus the TX frequency
@@ -137,8 +150,8 @@ and the message. The UI adds the line when `state` says a message started going 
 server keeps no history of transmissions, so a phone that connects later doesn't see earlier
 ones. A drive-level tone isn't listed.
 
-- [what we transmit is shown in Rx Frequency, in yellow, once per transmission](tests/decodes.spec.js#L92)
-- [a drive-level tone is not listed](tests/decodes.spec.js#L110)
+- [what we transmit is shown in Rx Frequency, in yellow, once per transmission](tests/decodes.spec.js#L97)
+- [a drive-level tone is not listed](tests/decodes.spec.js#L115)
 
 Not covered by an automated test yet: the new-decode flash, and auto-scrolling, which follows
 new decodes unless you've scrolled up.
@@ -202,6 +215,22 @@ briefly at the top of the screen.
 
 - [server errors and logged QSOs appear as notices](tests/qso.spec.js#L144)
 
+## Whole QSOs
+
+End to end through the UI, against the fake server's QSO engine and simulated stations
+([`mock/band.js`](mock/band.js)). The engine follows the server's rules: it sequences the QSO
+from the decodes, answers the first reply to your CQ, and logs the QSO and turns Enable TX off
+once RR73 or 73 has gone out. The test steps through the slots itself, so the result doesn't
+depend on timing.
+
+- [answering a CQ: double-tap it, then the QSO runs to the log by itself](tests/full-qso.spec.js#L33)
+- [calling CQ: a station answers and the QSO runs to the log](tests/full-qso.spec.js#L62)
+- [a message that goes unanswered is sent again](tests/full-qso.spec.js#L85)
+- [the station we are working stops calling CQ meanwhile](tests/full-qso.spec.js#L99)
+
+These tests check the UI against the fake's engine, not the server's own engine, which has
+its own tests in `crates/rustyft8-server`.
+
 ## RX/TX frequency bar
 
 The bar along the bottom has the RX and TX audio frequencies with −/+ buttons (10 Hz steps), a
@@ -257,8 +286,8 @@ Not covered by an automated test yet:
   the QSO bar below.
 - **Wide** (1200 px and up): the QSO bar moves beside the decode panes.
 
-- [tabs switch between Decodes, Waterfall and Globe](tests/layout.spec.js#L11)
-- [the desktop pane switch is not shown](tests/layout.spec.js#L30)
-- [the frequency bar stays on screen and nothing scrolls sideways](tests/layout.spec.js#L34)
-- [waterfall, both decode panes and the QSO are on one screen](tests/layout.spec.js#L44)
-- [the QSO sits beside the decode panes](tests/layout.spec.js#L57)
+- [tabs switch between Decodes, Waterfall and Globe](tests/layout.spec.js#L24)
+- [the desktop pane switch is not shown](tests/layout.spec.js#L57)
+- [the frequency bar stays on screen and nothing scrolls sideways](tests/layout.spec.js#L61)
+- [waterfall, both decode panes and the QSO are on one screen](tests/layout.spec.js#L71)
+- [the QSO sits beside the decode panes](tests/layout.spec.js#L88)

@@ -13,7 +13,7 @@ export function gridCentre(grid) {
   return [lat, lon];
 }
 
-const COUNTRIES = {
+export const COUNTRIES = {
   K: { name: "United States", prefix: "K", continent: "NA", cq_zone: 5, itu_zone: 8, lat: 37.53, lon: -91.67 },
   VE: { name: "Canada", prefix: "VE", continent: "NA", cq_zone: 5, itu_zone: 9, lat: 44.35, lon: -78.75 },
   JA: { name: "Japan", prefix: "JA", continent: "AS", cq_zone: 25, itu_zone: 45, lat: 36.4, lon: 138.38 },

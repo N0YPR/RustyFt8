@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // `npm run mock`: the UI with instant reload against a fake server, no radio needed.
-// The fake (mock/station.js) streams a waterfall, decodes the same band every slot, reports
-// a few PSKReporter spots, and keys "transmissions" in the right slots when Enable TX is on.
+// The fake (mock/station.js) streams a waterfall, decodes the band every slot, reports a few
+// PSKReporter spots, and keys "transmissions" in the right slots when Enable TX is on. The
+// stations on the band (mock/band.js) work us: answer a CQ, or call CQ, for a whole QSO.
 //
 //   npm run mock                 # http://localhost:5173
 //   MOCK_CALL= npm run mock      # start without a callsign, as a fresh server does
@@ -13,7 +14,8 @@
 import { WebSocketServer } from "ws";
 import { createServer } from "vite";
 import { FakeStation } from "./station.js";
-import { BAND, rowBins, spots, txRowBins } from "./sample.js";
+import { rowBins, spots, txRowBins } from "./sample.js";
+import { Band } from "./band.js";
 
 const port = Number(process.env.MOCK_PORT || 8099);
 const station = new FakeStation({ call: process.env.MOCK_CALL ?? "N0YPR", grid: process.env.MOCK_GRID ?? "DN70" });
@@ -39,29 +41,27 @@ setInterval(() => {
   else station.row(rowBins());
 }, 1000 / 6);
 
-// Every slot: decodes at ~12 s, and transmissions when enabled. A slot we transmitted in
-// (or tuned in) decodes nothing: the receiver was muted.
+// Every slot: key up at the start if the engine has something to send in it (late starts are
+// allowed for the first few seconds, as WSJT-X allows), unkey at ~12.6 s, and decode at ~12 s.
+// A slot we transmitted (or tuned) in decodes nothing: the receiver was muted.
+const band = new Band({ me: () => station.qso.my_call, myGrid: () => station.qso.my_grid, txHz: () => station.s.tx });
 let lastDecoded = 0;
 let deafSlot = null;
 setInterval(() => {
   const now = Date.now() / 1000;
   const slot = Math.floor(now / 15) * 15;
   const into = now - slot;
-  const parity = Math.round(slot / 15) % 2 === 0 ? "even" : "odd";
+  const s = station.s;
+  if (into >= 0.5 && into < 4 && !s.transmitting) {
+    const text = station.startTx(slot);
+    if (text) band.sent(slot, text);
+  }
+  if (into >= 12.6 && s.transmitting) station.endTx();
+  if (s.transmitting || s.atu_tuning) deafSlot = slot;
   if (into >= 12 && lastDecoded !== slot) {
     lastDecoded = slot;
-    const jitter = (d) => ({ ...d, snr: d.snr + Math.round(Math.random() * 4 - 2), freq: d.freq + Math.round(Math.random() * 6 - 3) });
-    if (deafSlot !== slot) station.decodes(BAND.filter(() => Math.random() < 0.8).map(jitter), { slot });
+    if (deafSlot !== slot) station.decodes(band.decodesFor(slot), { slot });
   }
-  const s = station.s, q = station.qso;
-  const due = s.tx_enable && q.parity === parity && into >= 0.5 && into < 13.1;
-  if (due && !s.transmitting) {
-    const msg = q.raw || q.messages[q.tx_number - 1];
-    if (msg) station.set({ transmitting: true, tx_msg: msg });
-  } else if (!due && s.transmitting && !s.tone) {
-    station.set({ transmitting: false, tx_msg: null });
-  }
-  if (s.transmitting || s.atu_tuning) deafSlot = slot;
   if (s.atu_tuning && Math.random() < 0.2) station.set({ atu_tuning: false });
 }, 250);
 

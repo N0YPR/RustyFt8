@@ -137,7 +137,8 @@ canvas { display: block; width: 100%; }
 .wf-scale { height: 26px; flex: none; background: var(--rf-panel); }
 .wf-spectrum { height: 22%; min-height: 60px; max-height: 160px; flex: none; background: #05080b;
   border-bottom: 1px solid var(--bs-border-color); }
-.wf-water { flex: 1; min-height: 0; }
+/* A fixed height per row (set by the renderer); the pane shows as much of it as fits. */
+.wf-water { flex: none; height: 1200px; }
 
 /* Flags: the band the signal occupies (tone 0 to the top tone), edged and lightly filled all
    the way down the spectrum and waterfall, with a tab hanging from the scale to drag it by. */

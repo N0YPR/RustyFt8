@@ -2,8 +2,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- One WSJT-X decode pane: slot separators and decodes, newest at the bottom. It follows new
      decodes unless the user has scrolled up to read older ones. Tapping a row moves RX to it;
-     its reply button answers it. Messages to you are highlighted, as in WSJT-X, and what we
-     transmitted shows in yellow. -->
+     double-tapping it, or its reply button, answers it. Messages to you are highlighted, as in
+     WSJT-X, and what we transmitted shows in yellow. -->
 <script setup>
 import { nextTick, ref, watch } from "vue";
 import { utc } from "../lib/waterfall.js";
@@ -14,6 +14,22 @@ const emit = defineEmits(["pick", "reply"]);
 const toMe = (e) => !!props.myCall && e.msg.split(" ")[0].replace(/[<>]/g, "") === props.myCall;
 const where = (i) => [i.km != null ? `${i.km} km` : "", i.country?.prefix ?? ""].filter(Boolean).join(" ");
 const list = ref();
+
+// Tap: move RX to the decode. Double-tap (or double-click): answer it, as double-clicking does
+// in WSJT-X. Detected from two clicks on the same row rather than `dblclick`, which phones do
+// not reliably send for a double tap.
+const DOUBLE_MS = 400;
+let lastTap = { id: null, at: 0 };
+function tap(e) {
+  const now = performance.now();
+  if (lastTap.id === e.id && now - lastTap.at < DOUBLE_MS) {
+    lastTap = { id: null, at: 0 };
+    emit("reply", e);
+  } else {
+    lastTap = { id: e.id, at: now };
+    emit("pick", e);
+  }
+}
 
 watch(() => props.entries.length, async () => {
   const el = list.value;
@@ -38,7 +54,7 @@ watch(() => props.entries.length, async () => {
           <span class="msg">{{ e.msg }}</span>
         </div>
         <div v-else class="dl-row" :class="{ cq: e.cq, me: toMe(e), fresh: e.fresh, ap: e.ap && e.ap !== 9, rescue: e.ap === 9 }"
-          @click="emit('pick', e)">
+          @click="tap(e)">
           <span class="n">{{ e.snr }}</span>
           <span class="n dt">{{ e.dt.toFixed(1) }}</span>
           <span class="n">{{ Math.round(e.freq) }}</span>
@@ -61,7 +77,7 @@ watch(() => props.entries.length, async () => {
 .dl-sep { display: flex; align-items: center; gap: 6px; padding: 3px 8px 1px; color: var(--bs-secondary-color); font-size: 10.5px; }
 .dl-sep::after { content: ""; flex: 1; border-top: 1px solid var(--bs-border-color); }
 .dl-row { display: grid; grid-template-columns: 3ch 4ch minmax(0, 1fr) auto; gap: 0 .8ch; padding: 1px 4px 1px 8px; cursor: pointer;
-  align-items: center; }
+  align-items: center; touch-action: manipulation; /* a double tap answers, rather than zooming */ }
 .dl-row .info { display: none; color: var(--bs-secondary-color); white-space: nowrap; font-size: .9em; }
 .dl-row .reply { border: 0; background: none; color: var(--bs-secondary-color); padding: 0 4px; font-size: 1.05em; line-height: 1; }
 .dl-row .reply:hover, .dl-row .reply:focus-visible { color: var(--rf-accent); }

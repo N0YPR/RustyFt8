@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The two WSJT-X decode panes: Band Activity (everything) and Rx Frequency (decodes within
-// 10 Hz of the RX frequency when they arrived), plus what we transmit in Rx Frequency. Each is a
-// list of slot separators and entries.
+// 10 Hz of the RX frequency when they arrived, and any addressed to us), plus what we transmit
+// in Rx Frequency. Each is a list of slot separators and entries.
 
 import { markRaw, shallowReactive, watch } from "vue";
 
@@ -46,7 +46,10 @@ export function createDecodeStore(conn) {
     const live = msg.slot >= Date.now() / 1000 - 30;
     append(band, msg, fresh, live);
     const f = conn.state.freqs;
-    if (f) append(rx, msg, fresh.filter((d) => Math.abs(d.freq - f.rx) <= RX_WINDOW_HZ), live);
+    // As WSJT-X: near RX, or addressed to us wherever it is (a reply to our CQ, say).
+    const me = conn.state.station?.qso?.my_call;
+    const toMe = (d) => !!me && d.msg.split(" ")[0].replace(/[<>]/g, "") === me;
+    if (f) append(rx, msg, fresh.filter((d) => Math.abs(d.freq - f.rx) <= RX_WINDOW_HZ || toMe(d)), live);
     if (seen.size > 20000) for (const k of seen) if (parseFloat(k) < msg.slot - 3600) seen.delete(k);
   });
 

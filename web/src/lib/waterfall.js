@@ -11,7 +11,11 @@
 
 import { slotSeconds, signalHz } from "./settings.js";
 
-const HISTORY_ROWS = 480;   // ~77 s at 6.25 rows/s: five FT8 slots
+// Every row is the same height on screen, so a slot (15 s, ~94 rows) is ~70 CSS px on any
+// screen; a taller pane shows more slots rather than taller ones. The canvas keeps enough
+// rows to fill a tall phone (1600 rows: 1200 px, ~4 minutes) and the pane clips the rest.
+export const ROW_CSS_PX = 0.75;
+const HISTORY_ROWS = 1600;
 const CUSHION = 0.35;       // seconds of network jitter absorbed before drawing a row
 // What the waterfall shows, Hz: an SSB passband, so 1500 Hz is always in the middle whatever
 // the screen width. Rows from the server are cropped to it (the server sends 0-3500 Hz).
@@ -153,6 +157,7 @@ export class WaterfallRenderer {
     const w = this.c.water;
     w.width = n;
     w.height = HISTORY_ROWS;
+    w.style.height = `${HISTORY_ROWS * ROW_CSS_PX}px`;
     this.wctx.fillStyle = "#000";
     this.wctx.fillRect(0, 0, n, HISTORY_ROWS);
     this.rowImg = this.wctx.createImageData(n, 1);

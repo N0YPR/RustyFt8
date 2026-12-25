@@ -7,9 +7,12 @@
 // reports arrive. Used by the browser tests (tests/) and by `npm run mock`.
 //
 // It follows the server's rules where the UI depends on them (nothing transmits without a
-// callsign; identity is refused mid-QSO; frequencies are clamped), and keeps the QSO engine
-// to the minimum the UI shows: answering a decode makes that station the partner, the step
-// chips choose the queued message, and Stop QSO forgets it.
+// callsign; identity is refused mid-QSO; frequencies are clamped), and sequences QSOs as the
+// server's engine does with its defaults (crates/rustyft8-server/src/qso/engine.rs):
+// auto-sequencing from the decodes, the first reply to our CQ is answered, and sending RR73
+// or 73 logs the QSO and turns Enable TX off. Time is up to the caller: `startTx(slot)` is
+// "this slot has begun" and `endTx()` "the transmission is over"; mock/band.js plays the
+// other stations.
 
 export const PROTOCOL = 1;
 const MAX_FREQ = 5000;
@@ -40,6 +43,7 @@ export class FakeStation {
       calling_cq: false, messages: ["", "", "", "", "", ""], tx_number: 6, parity: "even", raw: null,
     };
     this.partnerSnr = null;
+    this.partner = null; // {call, grid, rptSent, rptRcvd, freq, started} while working someone
     this.history = [];   // decodes messages, replayed to new clients as the server does
     this.heardby = null;
     this.regenerate();
@@ -99,6 +103,7 @@ export class FakeStation {
     const msg = { type: "decodes", mode, slot, stage, decodes: decodes.map((d) => ({ ap: 0, ...d })) };
     this.history.push(msg);
     this.broadcast(msg);
+    this.hear(msg);
     return msg;
   }
 
@@ -148,18 +153,17 @@ export class FakeStation {
       }
       case "answer": {
         if (!needTx()) return;
-        const words = m.msg.split(" ");
-        const call = words[0] === "CQ" ? words[words.length - 2] : words[1];
-        this.partnerSnr = m.snr;
-        const freqs = this.s.hold_tx ? { rx: clamp(Math.round(m.freq)) } : { rx: clamp(Math.round(m.freq)), tx: clamp(Math.round(m.freq)) };
-        return this.set({
-          ...freqs, tx_enable: true,
-          qso: { partner: call, progress: "replying", calling_cq: false, tx_number: 1, raw: null, parity: opposite(m.slot) },
-        });
+        const p = parseMsg(m.msg);
+        if (p && this.process(p, m, m.slot, true)) this.set({ tx_enable: true });
+        return;
       }
       case "call_cq":
         if (!needTx()) return;
-        return this.set({ tx_enable: true, qso: { partner: "", calling_cq: true, progress: "calling", tx_number: 6, raw: null } });
+        this.partner = null;
+        return this.set({
+          tx_enable: true,
+          qso: { partner: "", calling_cq: true, progress: "calling", tx_number: 6, raw: null, parity: parityOf(lastSlot() + 30) },
+        });
       case "set_tx_msg":
         if (!(m.n >= 1 && m.n <= 6)) return err("n must be 1 to 6");
         return this.set({ qso: { tx_number: m.n, raw: null } });
@@ -184,10 +188,108 @@ export class FakeStation {
         if (!this.s.rig_control) return err("no rig control");
         return this.set({ dial: Math.round(m.hz) });
       case "abort":
+        this.partner = null;
         return this.set({ tx_enable: false, qso: { partner: "", progress: "calling", calling_cq: false, tx_number: 6, raw: null } });
       default:
         return; // ignored, as the server ignores what it does not know
     }
+  }
+
+  // --- the QSO engine --------------------------------------------------------------------
+
+  /** Decodes arrived: advance the QSO from any message to us (auto-sequencing). */
+  hear(msg) {
+    if (!this.s.tx_enable || this.qso.raw) return;
+    for (const d of msg.decodes) {
+      const p = parseMsg(d.msg);
+      if (p && p.to === this.qso.my_call && this.process(p, d, msg.slot, false)) {
+        this.pushState();
+        return;
+      }
+    }
+  }
+
+  /**
+   * React to one message, as the engine's `process`: `dbl` when the user picked it (answer),
+   * otherwise it arrived while transmitting. Returns true if the QSO moved.
+   */
+  process(p, d, slot, dbl) {
+    const me = this.qso.my_call;
+    if (!me || p.from === me) return false;
+    const toMe = p.to === me;
+    const fromPartner = this.partner?.call === p.from;
+    let ntx;
+    if (toMe) {
+      if (!dbl && !fromPartner && !(this.partner === null && this.qso.calling_cq)) return false;
+      if (!dbl && !fromPartner && ["RRR", "RR73", "73"].includes(p.tail.kind)) return false;
+      ntx = { grid: 2, none: 2, report: 3, rreport: 4, RRR: 5, RR73: 5 }[p.tail.kind];
+      if (!ntx) return false; // a 73: the QSO was logged when we sent RR73
+    } else {
+      if (!dbl) return false;
+      ntx = 1; // a CQ, or someone else's QSO: call them
+    }
+    if (!fromPartner) {
+      this.partner = { call: p.from, grid: null, rptSent: null, rptRcvd: null, freq: d.freq, started: slot };
+    }
+    const q = this.partner;
+    q.freq = d.freq;
+    if (p.tail.kind === "grid") q.grid = p.tail.value;
+    if (toMe && (p.tail.kind === "report" || p.tail.kind === "rreport")) q.rptRcvd = p.tail.value;
+    this.partnerSnr = d.snr;
+    this.s.rx = clamp(Math.round(d.freq));
+    // TX moves onto a station we call (unless Hold); a reply to us leaves it where it is.
+    if (!toMe && !this.s.hold_tx) this.s.tx = clamp(Math.round(d.freq));
+    Object.assign(this.qso, {
+      partner: q.call, tx_number: ntx, progress: PROGRESS[ntx], calling_cq: false, raw: null, parity: oppositeOf(slot),
+    });
+    this.regenerate();
+    return true;
+  }
+
+  /**
+   * A slot has begun: key up if something is due in it. Returns the message sent, or null.
+   * Sending RR73 or 73 logs the QSO and turns Enable TX off (the message still goes out).
+   */
+  startTx(slot) {
+    const s = this.s, q = this.qso;
+    if (!s.tx_enable || s.transmitting || parityOf(slot) !== q.parity) return null;
+    let text, ends = false;
+    if (q.raw) {
+      text = q.raw;
+      q.raw = null; // sent once
+    } else {
+      text = q.messages[q.tx_number - 1];
+      if (!text) return null;
+      q.progress = PROGRESS[q.tx_number];
+      if (this.partner && (q.tx_number === 2 || q.tx_number === 3)) this.partner.rptSent = fmtReport(this.partnerSnr ?? -10);
+      ends = q.tx_number === 4 || q.tx_number === 5;
+    }
+    s.transmitting = true;
+    s.tx_msg = text;
+    if (ends) this.finish(slot);
+    this.regenerate();
+    this.pushState();
+    return text;
+  }
+
+  /** The transmission is over (a tone stays on until it is turned off). */
+  endTx() {
+    if (this.s.transmitting && !this.s.tone) this.set({ transmitting: false, tx_msg: null });
+  }
+
+  /** Log the QSO and go idle, Enable TX off (the server's default: no "continue CQ"). */
+  finish(slot) {
+    const q = this.partner;
+    if (q) {
+      this.logged({
+        call: q.call, grid: q.grid, rpt_sent: q.rptSent, rpt_rcvd: q.rptRcvd, freq: q.freq,
+        my_grid: this.qso.my_grid, start: q.started, end: slot,
+      });
+    }
+    this.partner = null;
+    this.partnerSnr = null;
+    this.s.tx_enable = false;
+    Object.assign(this.qso, { partner: "", progress: "calling", calling_cq: false, tx_number: 6, raw: null });
   }
 
   /** Tx1..Tx6 as WSJT-X generates them. */
@@ -220,8 +322,37 @@ export function lastSlot(now = Date.now() / 1000) {
   return Math.floor(now / 15) * 15 - 15;
 }
 
+/**
+ * A standard message, as the engine reads it: `CQ [modifier] CALL [GRID]` or
+ * `TO FROM [tail]`. The tail's kind is grid, report (-12), rreport (R-12), RRR, RR73, 73,
+ * none or other. Null for anything else (free text).
+ */
+export function parseMsg(text) {
+  const w = String(text).trim().toUpperCase().split(/\s+/);
+  const strip = (c) => (c ?? "").replace(/[<>]/g, "");
+  if (w[0] === "CQ") {
+    const i = w.length >= 3 && /^([A-Z]{1,4}|\d{3})$/.test(w[1]) && w[2].length > 2 && !isGrid(w[2]) ? 2 : 1;
+    return w[i] ? { cq: true, to: "CQ", from: strip(w[i]), tail: tailOf(w[i + 1]) } : null;
+  }
+  if (w.length < 2 || !/\d/.test(w[1]) || !/[A-Z]/.test(w[1])) return null;
+  return { cq: false, to: strip(w[0]), from: strip(w[1]), tail: tailOf(w[2]) };
+}
+
+function tailOf(t) {
+  if (t === undefined) return { kind: "none" };
+  if (t === "RRR" || t === "RR73" || t === "73") return { kind: t }; // before grids: RR73 looks like one
+  if (isGrid(t)) return { kind: "grid", value: t };
+  if (/^[+-]\d\d$/.test(t)) return { kind: "report", value: t };
+  if (/^R[+-]\d\d$/.test(t)) return { kind: "rreport", value: t.slice(1) };
+  return { kind: "other", value: t };
+}
+
+const isGrid = (t) => /^[A-R]{2}\d{2}$/.test(t);
+const PROGRESS = { 1: "replying", 2: "report", 3: "roger_report", 4: "rogers", 5: "signoff", 6: "calling" };
 const clamp = (f) => Math.min(MAX_FREQ, Math.max(0, f));
-const opposite = (slot) => (Number.isFinite(slot) && Math.round(slot / 15) % 2 === 0 ? "odd" : "even");
+/** A slot's parity: "even" for :00 and :30, "odd" for :15 and :45. */
+export const parityOf = (slot) => (Math.round(slot / 15) % 2 === 0 ? "even" : "odd");
+const oppositeOf = (slot) => (Number.isFinite(slot) && parityOf(slot) === "even" ? "odd" : "even");
 const fmtReport = (snr) => {
   const v = Math.max(-30, Math.min(29, Math.round(snr)));
   return (v < 0 ? "-" : "+") + String(Math.abs(v)).padStart(2, "0");

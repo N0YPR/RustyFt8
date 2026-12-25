@@ -65,6 +65,11 @@ test("Rx Frequency shows only decodes within 10 Hz of RX", async ({ page, statio
   await expect(rxPane(page).locator(".dl-row").last()).toContainText("CQ VE3KP FN03");
 });
 
+test("messages to me are in Rx Frequency wherever they are", async ({ page, station }) => {
+  station.decodes([{ snr: -9, dt: 0.1, freq: 2400, msg: "N0YPR K1ABC FN42" }, { snr: -9, dt: 0.1, freq: 2500, msg: "W1AW K1ABC FN42" }]);
+  await expect(rxPane(page).locator(".dl-row")).toHaveText([/N0YPR K1ABC FN42/]);
+});
+
 test("tapping a decode moves RX to it", async ({ page, station }) => {
   station.decodes(BAND);
   await band(page).locator(".dl-row", { hasText: "CQ JA1XYZ" }).click();
@@ -111,4 +116,20 @@ test("a drive-level tone is not listed", async ({ page, station }) => {
   station.set({ tone: true, transmitting: true, tx_msg: null });
   await expect(page.locator(".tx-pill")).toBeVisible();
   await expect(rxPane(page).locator(".dl-row")).toHaveCount(0);
+});
+
+test("double-clicking a decode answers it", async ({ page, station }) => {
+  const msg = station.decodes(BAND);
+  await band(page).locator(".dl-row", { hasText: "CQ VK3QQ QF22" }).dblclick();
+  const sent = await expectSent(station, "answer", { msg: "CQ VK3QQ QF22" });
+  expect(sent.slot).toBe(msg.slot);
+  await expect(page.locator(".qso .status")).toHaveText("Working VK3QQ · sent my grid");
+});
+
+test("two taps on different decodes are not a double-tap", async ({ page, station }) => {
+  station.decodes(BAND);
+  await band(page).locator(".dl-row", { hasText: "CQ VK3QQ" }).click();
+  await band(page).locator(".dl-row", { hasText: "CQ JA1XYZ" }).click();
+  await expectSent(station, "set_freq", { rx: 812 });
+  expect(station.commands("answer")).toEqual([]);
 });

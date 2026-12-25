@@ -13,7 +13,7 @@ test("idle, calling CQ, working a station and free text each have a status line"
   await expect(status(page)).toHaveText("Idle: reply to a decode, or Call CQ");
   await btn(page, "Call CQ").click();
   await expectSent(station, "call_cq", { slot: "next" });
-  await expect(status(page)).toHaveText("Calling CQ (even slots)");
+  await expect(status(page)).toHaveText(`Calling CQ (${station.qso.parity} slots)`);
   await expect(qso(page).locator(".next")).toHaveText("next: CQ N0YPR DN70");
 
   answerK1ABC(station);
