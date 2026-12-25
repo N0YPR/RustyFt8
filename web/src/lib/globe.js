@@ -8,9 +8,24 @@
 //   blue = we decoded them    pink = they reported decoding us (PSKReporter)    teal = both
 //
 // Orthographic projection; drag to rotate, pinch or wheel to zoom, tap a station for details.
+// New stations are drawn at full strength with a glow, then fade, and vanish at the window's end;
+// ages are worked out on every draw, so call tick() every few seconds to keep the fade moving.
 // Map outlines load lazily from geo/*.json as the zoom level needs them.
 
 const D = Math.PI / 180;
+
+// How a station fades with age (minutes, measured from the start of the slot it was heard in;
+// decodes arrive about 13 s into a slot): it glows until the next slot's decodes arrive, stays
+// at full strength for two cycles after it appeared, then fades, faster at first, to faint near
+// the end of the window, and is gone at the window's end.
+const HOLD_MIN = 1.0;
+const NEW_MIN = 0.5; // glow
+export function intensity(ageMin, windowMin) {
+  if (ageMin <= HOLD_MIN) return 1;
+  const t = (ageMin - HOLD_MIN) / Math.max(0.1, windowMin - HOLD_MIN);
+  return t >= 1 ? 0 : 0.1 + 0.9 * (1 - t) * (1 - t);
+}
+const nowSec = () => Date.now() / 1000;
 
 export const KINDS = { // drawn in this order, so two-way contacts end up on top
   tx: { label: "Heard me", rgb: "236,72,153" },
@@ -141,6 +156,11 @@ export class GlobeRenderer {
     return n;
   }
 
+  /** Redraw so ages (and the fade) move on; stations past the window vanish. */
+  tick() {
+    this.requestDraw();
+  }
+
   toggle(kind) {
     this.show[kind] = !this.show[kind];
     if (this.selected && !this.show[this.selected.kind]) this.select(null);
@@ -230,14 +250,14 @@ export class GlobeRenderer {
     for (let i = this.layers.length - 1; i >= 0; i--) this.drawLayer(this.layers[i]);
     if (!this.home) return;
 
-    const visible = this.stations.filter((s) => this.show[s.kind]);
-    for (const st of this.stations) st.screen = null;
+    const now = nowSec();
+    for (const st of this.stations) { st.screen = null; st.age = (now - st.time) / 60; st.alpha = intensity(st.age, this.windowMin); }
+    const visible = this.stations.filter((s) => this.show[s.kind] && (s.alpha > 0 || s === this.selected));
     const sorted = visible.sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind] || a.time - b.time);
     for (const st of sorted) { // arcs, oldest first so fresh ones sit on top
-      const fresh = Math.max(0.25, 1 - st.age / this.windowMin);
       ctx.beginPath(); this.strokeLine(st.arc, false);
-      ctx.lineWidth = st === this.selected ? 2.4 : 1.3;
-      ctx.strokeStyle = st === this.selected ? "rgba(230,247,255,.95)" : `rgba(${KINDS[st.kind].rgb},${0.85 * fresh})`;
+      ctx.lineWidth = st === this.selected ? 2.4 : st.age <= NEW_MIN ? 1.8 : 1.3;
+      ctx.strokeStyle = st === this.selected ? "rgba(230,247,255,.95)" : `rgba(${KINDS[st.kind].rgb},${0.9 * st.alpha})`;
       ctx.stroke();
     }
     const labels = this.view.zoom >= 2 || sorted.length <= 12;
@@ -245,9 +265,14 @@ export class GlobeRenderer {
     for (const st of sorted) { // dots sized by the best SNR in either direction (-24 .. +10 dB)
       const [x, y, z] = this.project(st.lat, st.lon); st.screen = z >= 0 ? [x, y] : null;
       if (z < 0) continue;
-      ctx.globalAlpha = Math.max(0.35, 1 - st.age / this.windowMin);
+      ctx.globalAlpha = st === this.selected ? 1 : Math.max(0.15, st.alpha);
       const snr = Math.max(st.rx ? st.rx.snr : -99, st.tx ? st.tx.snr : -99);
       const r = 2.5 + 3 * Math.max(0, Math.min(1, (snr + 24) / 34));
+      if (st.age <= NEW_MIN) { // heard this cycle: a soft glow around the dot
+        const glow = ctx.createRadialGradient(x, y, r, x, y, r * 3.2);
+        glow.addColorStop(0, `rgba(${KINDS[st.kind].rgb},.55)`); glow.addColorStop(1, `rgba(${KINDS[st.kind].rgb},0)`);
+        ctx.beginPath(); ctx.arc(x, y, r * 3.2, 0, 2 * Math.PI); ctx.fillStyle = glow; ctx.fill();
+      }
       ctx.beginPath(); ctx.arc(x, y, st === this.selected ? r + 1.5 : r, 0, 2 * Math.PI);
       ctx.fillStyle = `rgb(${KINDS[st.kind].rgb})`; ctx.fill();
       if (labels || st === this.selected) { ctx.fillStyle = "#cfeeff"; ctx.fillText(st.call, x + 6, y - 5); }

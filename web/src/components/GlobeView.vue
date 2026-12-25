@@ -39,7 +39,10 @@ function refresh() {
 onMounted(() => {
   globe = new GlobeRenderer(canvas.value, { onSelect: (s) => (selected.value = s) });
   refresh();
-  timer = setInterval(refresh, 30_000); // age stations out of the window
+  // Keep the fade moving (ages are worked out on each draw), and re-gather the data now and
+  // then so stations past the window leave the counts too.
+  let n = 0;
+  timer = setInterval(() => { if (++n % 6 === 0) refresh(); else if (props.visible) globe.tick(); }, 5000);
 });
 onBeforeUnmount(() => { clearInterval(timer); globe?.destroy(); });
 watch(() => props.store.band.length, refresh);
