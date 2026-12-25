@@ -15,6 +15,10 @@ export function createConnection(url = defaultUrl()) {
     protocol: null,
     /** {rx, tx} in Hz, from the server's last `state`; null until the first one. */
     freqs: null,
+    /** The server's last `state` message, whole (tx_enable, qso, dial, ...); null until one. */
+    station: null,
+    /** Notices to show briefly: {id, kind: "error"|"logged", text}. */
+    notices: [],
     /** Waterfall rows received per second, for the status line. */
     rowRate: 0,
   });
@@ -43,7 +47,11 @@ export function createConnection(url = defaultUrl()) {
         if (msg.type === "hello") state.protocol = msg.protocol;
         // The server's whole state arrives as one message; the frequencies are what this UI
         // uses so far.
-        else if (msg.type === "state") state.freqs = { rx: msg.rx, tx: msg.tx };
+        else if (msg.type === "state") {
+          state.freqs = { rx: msg.rx, tx: msg.tx };
+          state.station = msg;
+        } else if (msg.type === "error") notice("error", msg.message);
+        else if (msg.type === "logged") notice("logged", `Logged ${msg.call}${msg.grid ? " " + msg.grid : ""}: sent ${msg.rpt_sent ?? "?"}, rcvd ${msg.rpt_rcvd ?? "?"}`);
         else if (msg.type === "decodes") for (const f of decodeListeners) f(msg);
         return;
       }
@@ -70,14 +78,34 @@ export function createConnection(url = defaultUrl()) {
 
   /** Ask the server to move RX or TX. The change shows when the server broadcasts it back. */
   function setFreq(which, hz) {
-    if (!ws || ws.readyState !== WebSocket.OPEN || !Number.isFinite(hz)) return;
-    ws.send(JSON.stringify({ type: "set_freq", [which]: Math.round(hz) }));
+    if (!Number.isFinite(hz)) return;
+    send("set_freq", { [which]: Math.round(hz) });
+  }
+
+  /** Send a command; its effect arrives as a new `state` (or an `error` notice). */
+  function send(type, fields = {}) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      notice("error", "not connected to the server");
+      return;
+    }
+    ws.send(JSON.stringify({ type, ...fields }));
+  }
+
+  let noticeId = 1;
+  function notice(kind, text) {
+    const n = { id: noticeId++, kind, text };
+    state.notices.push(n);
+    setTimeout(() => {
+      const i = state.notices.indexOf(n);
+      if (i >= 0) state.notices.splice(i, 1);
+    }, kind === "error" ? 6000 : 8000);
   }
 
   connect();
   return {
     state,
     setFreq,
+    send,
     onRow(f) { rowListeners.add(f); return () => rowListeners.delete(f); },
     onDecodes(f) { decodeListeners.add(f); return () => decodeListeners.delete(f); },
   };

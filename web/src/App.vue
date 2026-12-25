@@ -18,11 +18,35 @@ import DecodeList from "./components/DecodeList.vue";
 import QsoPanel from "./components/QsoPanel.vue";
 import FreqBar from "./components/FreqBar.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
+import IdentityDialog from "./components/IdentityDialog.vue";
+import Notices from "./components/Notices.vue";
 
 const conn = createConnection();
 const store = createDecodeStore(conn);
 const settings = createSettings();
 const showSettings = ref(false);
+const showIdentity = ref(false);
+const station = computed(() => conn.state.station);
+const myCall = computed(() => station.value?.qso?.my_call ?? "");
+
+const BANDS = [[1.8, 2.0, "160m"], [3.5, 4.0, "80m"], [5.25, 5.45, "60m"], [7.0, 7.3, "40m"], [10.1, 10.15, "30m"],
+  [14.0, 14.35, "20m"], [18.068, 18.168, "17m"], [21.0, 21.45, "15m"], [24.89, 24.99, "12m"], [28.0, 29.7, "10m"],
+  [50.0, 54.0, "6m"], [144.0, 148.0, "2m"]];
+const dial = computed(() => {
+  const hz = station.value?.dial;
+  if (!hz) return null;
+  const mhz = hz / 1e6;
+  const band = BANDS.find(([lo, hi]) => mhz >= lo && mhz <= hi)?.[2];
+  return { text: mhz.toFixed(3), band };
+});
+function changeDial() {
+  if (!station.value?.rig_control) return;
+  const v = window.prompt("Dial frequency, kHz (e.g. 14074)", station.value.dial ? String(station.value.dial / 1000) : "");
+  const khz = parseFloat(v ?? "");
+  if (Number.isFinite(khz) && khz > 0) conn.send("set_dial", { hz: Math.round(khz * 1000) });
+}
+// Answer a decode, as double-clicking does in WSJT-X.
+const reply = (d) => conn.send("answer", { slot: d.slot, snr: d.snr, dt: d.dt, freq: d.freq, msg: d.msg });
 const clock = ref(null);
 
 const status = computed(() => {
@@ -41,6 +65,14 @@ const pick = (d) => conn.setFreq("rx", d.freq);
     <header class="app-head">
       <span class="dot" :class="{ live: conn.state.connected }" :title="conn.state.connected ? 'connected' : 'disconnected'"></span>
       <h1>RustyFT8</h1>
+      <button type="button" class="ident" :title="'My station: tap to change'" @click="showIdentity = true">
+        {{ myCall || "set call" }}<span v-if="station?.qso?.my_grid" class="grid"> {{ station.qso.my_grid }}</span>
+      </button>
+      <button v-if="dial" type="button" class="dial" :disabled="!station?.rig_control"
+        :title="station?.rig_control ? 'Tap to change the dial' : 'Dial (read-only: no rig control)'" @click="changeDial">
+        {{ dial.text }}<span v-if="dial.band" class="band"> {{ dial.band }}</span>
+      </button>
+      <span v-if="station?.transmitting" class="tx-pill">TX</span>
       <span class="status">{{ status }}</span>
       <span class="clock">{{ clock ? utc(clock) : "--:--:--" }}</span>
       <button type="button" class="gear" :class="{ on: showSettings }" aria-label="waterfall settings"
@@ -62,17 +94,20 @@ const pick = (d) => conn.setFreq("rx", d.freq);
       </section>
       <section class="work-pane" :class="{ 'phone-off': settings.view !== 'decodes' }">
         <div class="decode-panes">
-          <DecodeList title="Band Activity" :entries="store.band" empty="Every decode, at the end of each slot." @pick="pick" />
-          <DecodeList title="Rx Frequency" :entries="store.rx"
-            empty="Decodes within 10 Hz of your Rx frequency. Tap a decode to listen there." @pick="pick">
+          <DecodeList title="Band Activity" :entries="store.band" empty="Every decode, at the end of each slot."
+            :my-call="myCall" @pick="pick" @reply="reply" />
+          <DecodeList title="Rx Frequency" :entries="store.rx" :my-call="myCall"
+            empty="Decodes within 10 Hz of your Rx frequency. Tap a decode to listen there." @pick="pick" @reply="reply">
             <template #head><span class="rx-head">{{ conn.state.freqs ? conn.state.freqs.rx + " Hz" : "" }}</span></template>
           </DecodeList>
         </div>
-        <QsoPanel class="qso-pane" />
+        <QsoPanel class="qso-pane" :conn="conn" @identity="showIdentity = true" />
       </section>
     </main>
 
     <FreqBar :conn="conn" />
+    <IdentityDialog v-if="showIdentity" :conn="conn" @close="showIdentity = false" />
+    <Notices :notices="conn.state.notices" />
   </div>
 </template>
 
@@ -81,6 +116,12 @@ const pick = (d) => conn.setFreq("rx", d.freq);
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 .app-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--rf-panel); }
 .app-head h1 { font-size: 15px; margin: 0; font-weight: 600; }
+.ident, .dial { background: none; border: 1px solid var(--bs-border-color); border-radius: 6px; padding: 1px 7px;
+  font: 600 12.5px var(--bs-font-monospace); color: var(--bs-body-color); white-space: nowrap; }
+.ident .grid, .dial .band { color: var(--bs-secondary-color); font-weight: 400; }
+.dial:disabled { opacity: 1; border-style: dashed; }
+.tx-pill { background: var(--rf-tx); color: #1d0405; font-weight: 800; font-size: 11px; padding: 1px 8px; border-radius: 999px; }
+@media (max-width: 479.98px) { .app-head h1 { display: none; } .app-head { gap: 6px; } }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bs-danger); flex: none; }
 .dot.live { background: var(--rf-rx); }
 .status { flex: 1; min-width: 0; font-size: 12px; color: var(--bs-secondary-color); white-space: nowrap; overflow: hidden;

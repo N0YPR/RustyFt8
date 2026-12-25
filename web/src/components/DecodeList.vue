@@ -1,13 +1,17 @@
 <!-- SPDX-FileCopyrightText: 2026 John Rudolf Lewis (N0YPR) -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- One WSJT-X decode pane: slot separators and decodes, newest at the bottom. It follows new
-     decodes unless the user has scrolled up to read older ones. -->
+     decodes unless the user has scrolled up to read older ones. Tapping a row moves RX to it;
+     its reply button answers it. Messages to you are highlighted, as in WSJT-X. -->
 <script setup>
 import { nextTick, ref, watch } from "vue";
 import { utc } from "../lib/waterfall.js";
 
-const props = defineProps({ title: String, entries: Array, empty: String });
-const emit = defineEmits(["pick"]);
+const props = defineProps({ title: String, entries: Array, empty: String, myCall: String });
+const emit = defineEmits(["pick", "reply"]);
+// A message addressed to us: our call is its first word.
+const toMe = (e) => !!props.myCall && e.msg.split(" ")[0].replace(/[<>]/g, "") === props.myCall;
+const where = (i) => [i.km != null ? `${i.km} km` : "", i.country?.prefix ?? ""].filter(Boolean).join(" ");
 const list = ref();
 
 watch(() => props.entries.length, async () => {
@@ -26,12 +30,14 @@ watch(() => props.entries.length, async () => {
       <p v-if="!entries.length" class="dl-empty">{{ empty }}</p>
       <template v-for="e in entries" :key="e.id">
         <div v-if="e.sep" class="dl-sep">{{ utc(e.slot) }} · {{ e.mode }}</div>
-        <div v-else class="dl-row" :class="{ cq: e.cq, fresh: e.fresh, ap: e.ap && e.ap !== 9, rescue: e.ap === 9 }"
+        <div v-else class="dl-row" :class="{ cq: e.cq, me: toMe(e), fresh: e.fresh, ap: e.ap && e.ap !== 9, rescue: e.ap === 9 }"
           @click="emit('pick', e)">
           <span class="n">{{ e.snr }}</span>
           <span class="n dt">{{ e.dt.toFixed(1) }}</span>
           <span class="n">{{ Math.round(e.freq) }}</span>
           <span class="msg">{{ e.msg }}</span>
+          <span class="info" :title="e.info?.country?.name">{{ e.info ? where(e.info) : "" }}</span>
+          <button type="button" class="reply" :aria-label="`Reply to ${e.msg}`" title="Reply" @click.stop="emit('reply', e)">↩</button>
         </div>
       </template>
     </div>
@@ -47,7 +53,13 @@ watch(() => props.entries.length, async () => {
 .dl-empty { margin: 0; padding: 10px 8px; color: var(--bs-secondary-color); font: 12px/1.4 var(--bs-body-font-family); }
 .dl-sep { display: flex; align-items: center; gap: 6px; padding: 3px 8px 1px; color: var(--bs-secondary-color); font-size: 10.5px; }
 .dl-sep::after { content: ""; flex: 1; border-top: 1px solid var(--bs-border-color); }
-.dl-row { display: grid; grid-template-columns: 3ch 4ch minmax(0, 1fr); gap: 0 .8ch; padding: 1px 8px; cursor: pointer; }
+.dl-row { display: grid; grid-template-columns: 3ch 4ch minmax(0, 1fr) auto; gap: 0 .8ch; padding: 1px 4px 1px 8px; cursor: pointer;
+  align-items: center; }
+.dl-row .info { display: none; color: var(--bs-secondary-color); white-space: nowrap; font-size: .9em; }
+.dl-row .reply { border: 0; background: none; color: var(--bs-secondary-color); padding: 0 4px; font-size: 1.05em; line-height: 1; }
+.dl-row .reply:hover, .dl-row .reply:focus-visible { color: var(--rf-accent); }
+.dl-row.me { background: rgba(255, 90, 95, 0.22); }
+.dl-row.me .msg { color: #ffc2c4; }
 .dl-row .n { text-align: right; font-variant-numeric: tabular-nums; }
 .dl-row .dt { display: none; }
 .dl-row .msg { overflow-wrap: anywhere; }
@@ -60,7 +72,8 @@ watch(() => props.entries.length, async () => {
 @keyframes fresh { from { background: rgba(255, 176, 32, 0.35); } }
 @media (min-width: 992px) {
   .dl-list { font-size: 13px; }
-  .dl-row { grid-template-columns: 3ch 4ch 4.5ch minmax(0, 1fr); }
+  .dl-row { grid-template-columns: 3ch 4ch 4.5ch minmax(0, 1fr) auto auto; }
   .dl-row .dt { display: block; }
+  .dl-row .info { display: block; }
 }
 </style>
