@@ -31,14 +31,15 @@ wss.on("connection", (ws) => {
 // Six waterfall rows a second, as the server sends them. While we transmit the receiver is
 // muted: nothing from the band, only our own signal (FT8's tone changes every 0.16 s, about
 // once a row; a Tune tone is steady). The ATU cycle keys the radio's own carrier, not our
-// audio, so it leaves the waterfall empty.
+// audio, so it leaves the waterfall empty. Transmissions end 12.8 s into each slot, so the
+// band is quiet for the rest of it.
 let symbol = 0;
 setInterval(() => {
   const s = station.s;
   if (s.tone) station.row(txRowBins(s.tx, null));
   else if (s.transmitting) station.row(txRowBins(s.tx, (symbol = (symbol * 5 + 3) % 8)));
   else if (s.atu_tuning) station.row(txRowBins(-1000, null));
-  else station.row(rowBins());
+  else station.row(rowBins(undefined, undefined, undefined, { signals: (Date.now() / 1000) % 15 < 12.8 }));
 }, 1000 / 6);
 
 // Every slot: key up at the start if the engine has something to send in it (late starts are

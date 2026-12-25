@@ -11,11 +11,19 @@
 
 import { slotSeconds, signalHz } from "./settings.js";
 
-// Every row is the same height on screen, so a slot (15 s, ~94 rows) is ~70 CSS px on any
-// screen; a taller pane shows more slots rather than taller ones. The canvas keeps enough
-// rows to fill a tall phone (1600 rows: 1200 px, ~4 minutes) and the pane clips the rest.
-export const ROW_CSS_PX = 0.75;
-const HISTORY_ROWS = 1600;
+// Every receive period is the same height on screen, slightly taller than a line of text,
+// whatever the screen: a taller pane shows more periods rather than taller ones. Rows arrive
+// 6.25 a second (~94 per 15 s period), so several land on each screen pixel; they are
+// combined, keeping the strongest value, so a weak signal is not averaged away. The live
+// spectrum above is one and a half periods tall.
+export const SLOT_CSS_PX = 26;
+export const SPECTRUM_CSS_PX = SLOT_CSS_PX * 1.5;
+const ROWS_PER_SEC = 6.25;
+/** CSS px per row of the server's: a period (15 s FT8, 7.5 s FT4) is always SLOT_CSS_PX. */
+export const rowCssPx = (mode) => SLOT_CSS_PX / (slotSeconds(mode) * ROWS_PER_SEC);
+// The canvas has one pixel per CSS pixel vertically, tall enough for any phone (~11 minutes);
+// the pane clips the rest.
+const WATER_CSS_PX = 1200;
 const CUSHION = 0.35;       // seconds of network jitter absorbed before drawing a row
 // What the waterfall shows, Hz: an SSB passband, so 1500 Hz is always in the middle whatever
 // the screen width. Rows from the server are cropped to it (the server sends 0-3500 Hz).
@@ -156,11 +164,14 @@ export class WaterfallRenderer {
     this.geom = { n, start, bin };
     const w = this.c.water;
     w.width = n;
-    w.height = HISTORY_ROWS;
-    w.style.height = `${HISTORY_ROWS * ROW_CSS_PX}px`;
+    w.height = WATER_CSS_PX;
+    w.style.height = `${WATER_CSS_PX}px`;
     this.wctx.fillStyle = "#000";
-    this.wctx.fillRect(0, 0, n, HISTORY_ROWS);
+    this.wctx.fillRect(0, 0, n, WATER_CSS_PX);
     this.rowImg = this.wctx.createImageData(n, 1);
+    this.peak = new Float32Array(n).fill(-Infinity); // the rows waiting for the next pixel row
+    this.owed = 0;                                   // how much of a pixel row they fill
+    this.lineDue = false;                            // a period boundary falls in them
     this.prev = new Float32Array(n);
     this.cur = new Float32Array(n);
     this.spec = null;
@@ -236,14 +247,35 @@ export class WaterfallRenderer {
     const k = 255 / (2 * st.range);
     this.specLo = lo - 6;
     this.specK = k;
-    const px = new Uint32Array(this.rowImg.data.buffer), lut = this.lut;
+    const peak = this.peak;
     for (let i = 0; i < n; i++) {
       const v = (row[i] - lo) * k;
-      px[i] = lut[v <= 0 ? 0 : v >= 255 ? 255 : v | 0];
+      if (v > peak[i]) peak[i] = v;
     }
+    const period = slotSeconds(st.mode);
+    const slot = Math.floor(time / period);
+    const boundary = this.lastSlot !== null && slot !== this.lastSlot;
+    if (boundary) this.lineDue = true;
+    // Enough rows for a pixel row: draw it (scrolling the rest down) and start the next.
+    this.owed += rowCssPx(st.mode);
     const w = this.wctx;
-    w.drawImage(this.c.water, 0, 0, n, HISTORY_ROWS - 1, 0, 1, n, HISTORY_ROWS - 1);
-    w.putImageData(this.rowImg, 0, 0);
+    if (this.owed >= 1) {
+      this.owed -= 1;
+      const px = new Uint32Array(this.rowImg.data.buffer), lut = this.lut;
+      for (let i = 0; i < n; i++) {
+        const v = peak[i];
+        px[i] = lut[v <= 0 ? 0 : v >= 255 ? 255 : v | 0];
+        peak[i] = -Infinity;
+      }
+      w.drawImage(this.c.water, 0, 0, n, WATER_CSS_PX - 1, 0, 1, n, WATER_CSS_PX - 1);
+      w.putImageData(this.rowImg, 0, 0);
+      // A line at each period boundary, labelled once there is room above it.
+      if (this.lineDue) {
+        w.fillStyle = "rgba(255,255,255,0.55)";
+        w.fillRect(0, 0, n, 1);
+        this.lineDue = false;
+      }
+    }
 
     // The spectrum glides from what it shows now to this row over one row period.
     if (!this.spec || this.spec.view.length !== n) {
@@ -253,21 +285,13 @@ export class WaterfallRenderer {
     this.spec.to.set(row);
     this.spec.at = performance.now();
 
-    // A line at each slot boundary, labelled once there is room above it.
-    const period = slotSeconds(st.mode);
-    const slot = Math.floor(time / period);
-    if (this.lastSlot !== null && slot !== this.lastSlot) {
-      w.fillStyle = "rgba(255,255,255,0.55)";
-      w.fillRect(0, 0, n, 1);
-      this.pendingSlotLabels.push(slot * period);
-    }
+    if (boundary) this.pendingSlotLabels.push(slot * period);
     this.lastSlot = slot;
     if (this.lastRowTime) this.rowDt = this.rowDt * 0.9 + Math.min(1, Math.max(0.01, time - this.lastRowTime)) * 0.1;
     this.lastRowTime = time;
     this.flushLabels();
-    const water = this.c.water;
-    const cssPerRow = water.clientHeight / water.height;
-    while (cssPerRow > 0 && this.pendingSlotLabels.length && ((time - this.pendingSlotLabels[0]) / this.rowDt) * cssPerRow >= 14) {
+    const cssPerRow = rowCssPx(st.mode);
+    while (this.pendingSlotLabels.length && ((time - this.pendingSlotLabels[0]) / this.rowDt) * cssPerRow >= 14) {
       const t = this.pendingSlotLabels.shift();
       this.canvasText(utc(t), 4, ((time - t) / this.rowDt) * cssPerRow - 13, "#fff", "left");
     }
@@ -292,28 +316,26 @@ export class WaterfallRenderer {
     w.restore();
   }
 
-  // Callsign labels sit in the quiet gap at the end of their own slot, centred on the
-  // signal, once the waterfall has drawn that point (early decodes can arrive first).
+  // Callsign labels sit just right of their signal, halfway down its transmission, once the
+  // waterfall has drawn all of it (early decodes can arrive first). A label that would overlap
+  // another in the same period is left out.
   flushLabels() {
     if (!this.geom || !this.lastRowTime) return;
     const water = this.c.water, cssW = water.clientWidth, cssH = water.clientHeight;
     for (let i = this.pendingLabels.length - 1; i >= 0; i--) {
       const l = this.pendingLabels[i];
-      const txEnd = l.slot + (l.mode === "FT4" ? 5.4 : 12.8);
-      if (txEnd > this.lastRowTime) continue;
+      const txLen = l.mode === "FT4" ? 5.4 : 12.8;
+      if (l.slot + txLen > this.lastRowTime) continue;
       this.pendingLabels.splice(i, 1);
-      const rows = (this.lastRowTime - txEnd) / this.rowDt;
-      if (rows > water.height || !cssW) continue;
-      const y = (rows * cssH) / water.height;
-      const x = this.hzToX(l.freq + signalHz(l.mode) / 2, cssW);
-      const half = l.call.length * 3.6 + 3;
+      const mid = ((this.lastRowTime - (l.slot + txLen / 2)) / this.rowDt) * rowCssPx(l.mode);
+      if (mid > cssH || !cssW) continue;
+      const x = this.hzToX(l.freq + signalHz(l.mode), cssW) + 3;
+      const width = l.call.length * 7.2 + 4;
       const placed = this.placedLabels.get(l.slot) || [];
-      let line = 0;
-      while (placed.some(([a, b, n]) => n === line && x - half < b && x + half > a)) line++;
-      if (line > 1) continue;
-      placed.push([x - half, x + half, line]);
+      if (placed.some(([a, b]) => x < b && x + width > a)) continue;
+      placed.push([x, x + width]);
       this.placedLabels.set(l.slot, placed);
-      this.canvasText(l.call, x, line === 0 ? y - 13 : y + 1, l.cq ? "#8ff0b0" : "#fff", "center");
+      this.canvasText(l.call, x, mid - 6, l.cq ? "#8ff0b0" : "#fff", "left");
     }
     for (const k of this.placedLabels.keys()) if (k < this.lastRowTime - 120) this.placedLabels.delete(k);
   }

@@ -2,20 +2,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Responsive layout: phone (one view at a time), tablet (all on one screen), wide (QSO beside).
 import { test, expect } from "./fixtures.js";
-import { rowBins } from "../mock/sample.js";
 
 const visible = (page, sel) => page.locator(sel).first().isVisible();
 
-// Each waterfall row is 0.75 CSS px whatever the screen, so a 15 s slot (93.75 rows at 6.25
-// rows/s) is ~70 px; the pane shows as much of the 1600-row history as fits.
-async function expectSlotHeight(page, station) {
-  station.row(rowBins());
+// Every receive period is 26 CSS px tall whatever the screen (a little more than a line of
+// text), and the live spectrum above it one and a half periods. Measured from what is drawn:
+// a minute of quiet rows, then the distance between the period lines.
+async function expectPeriodHeights(page, station) {
+  const now = Date.now() / 1000;
+  for (let t = Math.floor(now / 15) * 15 - 60 + 0.08; t < now; t += 0.16) station.row(new Uint8Array(1120), { time: t });
   const water = page.locator(".wf-water");
   await expect(water).toBeVisible();
-  await expect.poll(() => water.evaluate((c) => c.height)).toBe(1600);
-  const { css, rows } = await water.evaluate((c) => ({ css: c.getBoundingClientRect().height, rows: c.height }));
-  expect(css / rows).toBeCloseTo(0.75, 3);
-  expect(15 * 6.25 * (css / rows)).toBeCloseTo(70.3, 0);
+  const lines = () => water.evaluate((c) => {
+    const d = c.getContext("2d").getImageData(Math.floor(c.width * 0.6), 0, 1, c.height).data;
+    const at = [];
+    for (let y = 0; y < c.height; y++) if (d[y * 4] > 100) at.push(y);
+    return at;
+  });
+  await expect.poll(async () => (await lines()).length).toBeGreaterThanOrEqual(3);
+  const at = await lines();
+  for (let i = 1; i < at.length; i++) expect(Math.abs(at[i] - at[i - 1] - 26)).toBeLessThanOrEqual(1);
+  const box = await water.boundingBox();
+  expect(box.height).toBe(await water.evaluate((c) => c.height)); // one canvas pixel per CSS pixel
+  expect((await page.locator(".wf-spectrum").boundingBox()).height).toBeCloseTo(39, 0);
 }
 
 test.describe("phone", () => {
@@ -49,9 +58,9 @@ test.describe("phone", () => {
     expect(station.commands("answer")[0].msg).toBe("CQ K1ABC FN42");
   });
 
-  test("a waterfall slot is the same height as on a big screen; more of them fit", async ({ page, station }) => {
+  test("receive periods and the spectrum are the same height as on a big screen", async ({ page, station }) => {
     await page.locator(".phone-tabs").getByRole("tab", { name: "Waterfall" }).tap();
-    await expectSlotHeight(page, station);
+    await expectPeriodHeights(page, station);
   });
 
   test("the desktop pane switch is not shown", async ({ page, station }) => {
@@ -81,8 +90,8 @@ test.describe("tablet", () => {
 });
 
 test.describe("wide", () => {
-  test("a waterfall slot is ~70 px tall", async ({ page, station }) => {
-    await expectSlotHeight(page, station);
+  test("a receive period is 26 px tall and the spectrum one and a half periods", async ({ page, station }) => {
+    await expectPeriodHeights(page, station);
   });
 
   test("the QSO sits beside the decode panes", async ({ page, station }) => {

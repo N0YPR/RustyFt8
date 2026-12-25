@@ -72,16 +72,17 @@ export function txRowBins(txHz, tone, n = 1120, binHz = 3.125) {
 
 /**
  * A waterfall row of `n` bins with noise and the BAND signals (8 tones, 6.25 Hz apart). The
- * default, 1120 bins of 3.125 Hz, is 0-3500 Hz, as the server sends.
+ * default, 1120 bins of 3.125 Hz, is 0-3500 Hz, as the server sends. `signals: false` gives
+ * just the noise: the quiet gap at the end of each slot, after everyone has stopped sending.
  */
-export function rowBins(n = 1120, binHz = 3.125, seed = Math.random()) {
+export function rowBins(n = 1120, binHz = 3.125, seed = Math.random(), { signals = true } = {}) {
   const bins = new Uint8Array(n);
   let x = Math.floor(seed * 2 ** 31) || 1;
   for (let i = 0; i < n; i++) {
     x = (x * 1103515245 + 12345) & 0x7fffffff;
     bins[i] = 30 + (x % 40);
   }
-  for (const d of BAND) {
+  for (const d of signals ? BAND : []) {
     const lvl = Math.max(80, Math.min(250, 200 + d.snr * 5));
     const tone = Math.floor((x >> 8) % 8);
     for (let k = 0; k < 8; k++) {

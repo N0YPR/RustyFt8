@@ -64,11 +64,14 @@ Three parts, IC-705 style: a frequency scale, the spectrum of the latest row, an
 waterfall. All three are drawn on canvases from the server's binary rows, about six a
 second.
 
-Every row is the same height on screen (0.75 CSS px), so a 15 s slot is about 70 px tall on a
-phone or a desktop. A taller pane shows more slots rather than taller ones.
+Every receive period (15 s for FT8, 7.5 s for FT4) is 26 px tall on any screen, slightly
+taller than a line of text. A taller pane shows more periods rather than taller ones. The
+server sends about 3.6 rows for each screen pixel; they are combined, keeping the strongest
+value, so a weak signal isn't averaged away. The live spectrum above the waterfall is one and
+a half periods (39 px) tall.
 
-- [a waterfall slot is ~70 px tall](tests/layout.spec.js#L84)
-- [a waterfall slot is the same height as on a big screen; more of them fit](tests/layout.spec.js#L52) (phone)
+- [a receive period is 26 px tall and the spectrum one and a half periods](tests/layout.spec.js#L93)
+- [receive periods and the spectrum are the same height as on a big screen](tests/layout.spec.js#L61) (phone)
 
 It always shows 0–3000 Hz, an SSB passband, so 1500 Hz is in the middle at any screen width.
 Rows from the server are cropped to that range; the server sends 0–3500 Hz.
@@ -89,7 +92,8 @@ the decoder and other phones follow along.
 
 **Display settings** (the ⚙ button). Range and zero in dB, palette (Classic, Fire, Gray),
 smoothing, callsign labels (all, CQ only, none; all by default), and slot lines for FT8
-(15 s) or FT4 (7.5 s). They're remembered per device. Version 2 of the saved settings turned
+(15 s) or FT4 (7.5 s). A callsign label sits just right of its signal, halfway down the
+transmission. A label that would overlap another in the same period is left out. They're remembered per device. Version 2 of the saved settings turned
 callsign labels back on for browsers that had saved the old "off" default.
 
 - [the settings panel opens and closes](tests/waterfall.spec.js#L86)
@@ -98,7 +102,7 @@ callsign labels back on for browsers that had saved the old "off" default.
 - [labels saved as off before version 2 are turned back on](tests/waterfall.spec.js#L120)
 
 Not covered by an automated test yet: that the palette, range, smoothing and label settings
-change what's drawn. The tests check that the settings are stored and applied, not the pixels
+change what's drawn, and where callsign labels are placed. The tests check that the settings are stored and applied, not the pixels
 they produce.
 
 ## Decodes
@@ -140,7 +144,7 @@ reliably send `dblclick`. The rows don't zoom on a double tap.
 - [messages to me are in Rx Frequency wherever they are](tests/decodes.spec.js#L68)
 - [double-clicking a decode answers it](tests/decodes.spec.js#L121)
 - [two taps on different decodes are not a double-tap](tests/decodes.spec.js#L129)
-- [double-tapping a decode answers it](tests/layout.spec.js#L43) (phone, touch)
+- [double-tapping a decode answers it](tests/layout.spec.js#L52) (phone, touch)
 - [tapping a decode moves RX to it](tests/decodes.spec.js#L73)
 - [the reply button answers the decode as received](tests/decodes.spec.js#L80)
 
@@ -286,8 +290,8 @@ Not covered by an automated test yet:
   the QSO bar below.
 - **Wide** (1200 px and up): the QSO bar moves beside the decode panes.
 
-- [tabs switch between Decodes, Waterfall and Globe](tests/layout.spec.js#L24)
-- [the desktop pane switch is not shown](tests/layout.spec.js#L57)
-- [the frequency bar stays on screen and nothing scrolls sideways](tests/layout.spec.js#L61)
-- [waterfall, both decode panes and the QSO are on one screen](tests/layout.spec.js#L71)
-- [the QSO sits beside the decode panes](tests/layout.spec.js#L88)
+- [tabs switch between Decodes, Waterfall and Globe](tests/layout.spec.js#L33)
+- [the desktop pane switch is not shown](tests/layout.spec.js#L66)
+- [the frequency bar stays on screen and nothing scrolls sideways](tests/layout.spec.js#L70)
+- [waterfall, both decode panes and the QSO are on one screen](tests/layout.spec.js#L80)
+- [the QSO sits beside the decode panes](tests/layout.spec.js#L97)

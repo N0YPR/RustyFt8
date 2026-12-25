@@ -10,7 +10,7 @@
 -->
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { WaterfallRenderer } from "../lib/waterfall.js";
+import { SPECTRUM_CSS_PX, WaterfallRenderer } from "../lib/waterfall.js";
 import { signalHz } from "../lib/settings.js";
 
 const props = defineProps({ conn: Object, settings: Object });
@@ -113,7 +113,7 @@ function endDrag(k) {
 <template>
   <div ref="root" class="wf" @click="tap">
     <canvas ref="scale" class="wf-scale"></canvas>
-    <canvas ref="spectrum" class="wf-spectrum"></canvas>
+    <canvas ref="spectrum" class="wf-spectrum" :style="{ height: `${SPECTRUM_CSS_PX}px` }"></canvas>
     <canvas ref="water" class="wf-water"></canvas>
     <div class="flags">
       <div v-for="f in flags" :key="f.k" class="flag" :class="[f.k, { left: f.left, dragging: dragging === f.k }]"
@@ -135,7 +135,8 @@ function endDrag(k) {
   touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; overflow: hidden; }
 canvas { display: block; width: 100%; }
 .wf-scale { height: 26px; flex: none; background: var(--rf-panel); }
-.wf-spectrum { height: 22%; min-height: 60px; max-height: 160px; flex: none; background: #05080b;
+/* One and a half receive periods tall (SPECTRUM_CSS_PX), set inline. */
+.wf-spectrum { flex: none; background: #05080b;
   border-bottom: 1px solid var(--bs-border-color); }
 /* A fixed height per row (set by the renderer); the pane shows as much of it as fits. */
 .wf-water { flex: none; height: 1200px; }

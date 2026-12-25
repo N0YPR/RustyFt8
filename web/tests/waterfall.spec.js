@@ -17,7 +17,7 @@ test.afterEach(({ station }) => station.stop?.());
 
 test("rows are drawn into the waterfall and spectrum", async ({ page, station }) => {
   station.stop = stream(station);
-  await expect.poll(() => litPixels(page, ".wf-water"), { timeout: 5000 }).toBeGreaterThan(1000);
+  await expect.poll(() => litPixels(page, ".wf-water"), { timeout: 5000 }).toBeGreaterThan(200); // ~2 px of rows a second
   await expect.poll(() => litPixels(page, ".wf-spectrum"), { timeout: 5000 }).toBeGreaterThan(100);
   await expect.poll(() => litPixels(page, ".wf-scale")).toBeGreaterThan(50); // frequency labels
 });
