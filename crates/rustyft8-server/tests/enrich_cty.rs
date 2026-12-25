@@ -30,10 +30,21 @@ fn the_bundled_cty_dat() {
     let ja = cty.lookup("JA1ABC").unwrap();
     assert_eq!((ja.continent.as_str(), ja.cq_zone, ja.itu_zone), ("AS", 25, 45));
 
+    // cty.dat writes longitude west-positive; we report east-positive.
+    let us = cty.lookup("W1AW").unwrap();
+    assert!((us.lat - 37.6).abs() < 0.01 && (us.lon + 91.87).abs() < 0.01, "{} {}", us.lat, us.lon);
+
     let mut e = Enricher::new(Some("DN70"), Some(cty));
+    // No grid heard yet: placed at the country's reference point, and `new` is unknown.
+    let i = e.enrich("N0YPR DL1XYZ -10").unwrap();
+    assert_eq!(i.pos, Some("country"));
+    assert!(i.lat.unwrap() > 45.0 && i.lon.unwrap() > 5.0, "Germany");
+    assert_eq!(i.new, None);
     let i = e.enrich("CQ VE3XYZ FN03").unwrap();
     assert_eq!(i.regions, ["CA-ON"]);
     let i = e.enrich("CQ JA1XYZ PM95").unwrap();
+    assert_eq!(i.pos, Some("grid"), "a grid beats the country");
+    assert!((i.lat.unwrap() - 35.5).abs() < 0.01 && (i.lon.unwrap() - 139.0).abs() < 0.01);
     assert_eq!(i.country.unwrap().name, "Japan");
     assert!(i.km.unwrap() > 8000);
 }
@@ -56,4 +67,16 @@ fn a_newer_local_copy_wins_and_an_older_or_broken_one_does_not() {
     assert_eq!(Cty::best(Some(&file)).version, bundled.version);
     assert_eq!(Cty::best(None).version, bundled.version);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn info_json_has_every_field_with_new_as_null() {
+    let mut e = Enricher::new(Some("DN70"), Some(Cty::bundled()));
+    let v = serde_json::to_value(e.enrich("CQ VE3XYZ FN03").unwrap()).unwrap();
+    for k in ["call", "grid", "grid_in_msg", "km", "bearing", "country", "regions", "lat", "lon", "pos", "new"] {
+        assert!(v.get(k).is_some(), "missing {k}: {v}");
+    }
+    assert!(v["new"].is_null(), "unknown until a QSO log exists");
+    assert_eq!(v["pos"], "grid");
+    assert!(v["country"]["lat"].is_number() && v["country"]["lon"].is_number());
 }

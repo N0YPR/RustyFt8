@@ -42,6 +42,33 @@ pub struct Info {
     pub country: Option<Country>,
     /// States/provinces (ISO 3166-2, e.g. `US-CO`) the grid touches, in the call's country.
     pub regions: Vec<String>,
+    /// Where to put the station on a map, degrees north / east: the grid square's centre when
+    /// the grid is known, else the country's reference point.
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    /// Which of those `lat`/`lon` came from: `"grid"` or `"country"`.
+    pub pos: Option<&'static str>,
+    /// Worked-before status. Always `None` (null) until a QSO log is kept: unknown, which is
+    /// not the same as "everything is new".
+    pub new: Option<NewFlags>,
+}
+
+/// What would be new if this station were worked (filled in once a QSO log exists).
+#[derive(Clone, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "web", derive(serde::Serialize))]
+pub struct NewFlags {
+    /// Never worked this call.
+    pub call: bool,
+    /// Never worked this call on this band.
+    pub call_band: bool,
+    /// Never worked this country (DXCC entity).
+    pub country: bool,
+    /// Never worked this country on this band.
+    pub country_band: bool,
+    /// Never worked this state/province.
+    pub region: bool,
+    /// Never worked this grid square.
+    pub grid: bool,
 }
 
 /// Adds [`Info`] to decodes. Keeps the grids it has heard, so it lives as long as the server.
@@ -86,7 +113,12 @@ impl Enricher {
             _ => (None, None),
         };
         let regions = grid.as_deref().map(|g| regions_in_country(g, country.as_ref())).unwrap_or_default();
-        Some(Info { call, grid, grid_in_msg: in_msg.is_some(), km, bearing, country, regions })
+        let (lat, lon, pos) = match (grid.as_deref().and_then(grid_center), &country) {
+            (Some((la, lo)), _) => (Some(la), Some(lo), Some("grid")),
+            (None, Some(c)) => (Some(c.lat), Some(c.lon), Some("country")),
+            (None, None) => (None, None, None),
+        };
+        Some(Info { call, grid, grid_in_msg: in_msg.is_some(), km, bearing, country, regions, lat, lon, pos, new: None })
     }
 }
 

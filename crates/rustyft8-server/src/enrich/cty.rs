@@ -84,6 +84,9 @@ pub struct Country {
     pub continent: String,
     pub cq_zone: u8,
     pub itu_zone: u8,
+    /// The entity's reference point (cty.dat's), degrees: latitude north, longitude east.
+    pub lat: f64,
+    pub lon: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -93,6 +96,9 @@ struct Entity {
     continent: String,
     cq: u8,
     itu: u8,
+    lat: f64,
+    /// East positive (cty.dat itself writes west positive).
+    lon: f64,
 }
 
 /// One list entry: the entity it belongs to, and any overrides.
@@ -147,10 +153,12 @@ impl Cty {
                 }
                 let num = |s: &str| s.parse::<u8>().map_err(|_| format!("cty.dat line {}: bad zone {s:?}", n + 1));
                 let (cq, itu) = (num(f[1])?, num(f[2])?);
+                let deg = |s: &str| s.parse::<f64>().map_err(|_| format!("cty.dat line {}: bad coordinate {s:?}", n + 1));
+                let (lat, lon) = (deg(f[4])?, -deg(f[5])?);
                 if f[7].starts_with('*') {
                     current = None;
                 } else {
-                    cty.entities.push(Entity { name: f[0].into(), prefix: f[7].into(), continent: f[3].into(), cq, itu });
+                    cty.entities.push(Entity { name: f[0].into(), prefix: f[7].into(), continent: f[3].into(), cq, itu, lat, lon });
                     current = Some(cty.entities.len() - 1);
                 }
                 in_list = true;
@@ -260,6 +268,8 @@ impl Cty {
             continent: e.continent.clone().unwrap_or_else(|| ent.continent.clone()),
             cq_zone: e.cq.unwrap_or(ent.cq),
             itu_zone: e.itu.unwrap_or(ent.itu),
+            lat: ent.lat,
+            lon: ent.lon,
         }
     }
 }

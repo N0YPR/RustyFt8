@@ -52,7 +52,10 @@
 //!   in Hz, and `ap` is the a-priori type, 0 for a plain decode (9 marks a rescue decode).
 //!   A decode may carry `info`, what the server knows about the sender
 //!   ([`crate::enrich::Info`]): `call`, `grid`, `grid_in_msg`, `km`, `bearing`, `country`
-//!   (`name`, `prefix`, `continent`, `cq_zone`, `itu_zone`) and `regions` (e.g. `["US-CO"]`).
+//!   (`name`, `prefix`, `continent`, `cq_zone`, `itu_zone`, `lat`, `lon`), `regions` (e.g.
+//!   `["US-CO"]`), `lat`/`lon` for a map with `pos` (`grid` or `country`) saying where from,
+//!   and `new` (worked-before flags: `call`, `call_band`, `country`, `country_band`, `region`,
+//!   `grid`), which is null until a QSO log is kept.
 //!
 //! * `logged` (text): a completed QSO: `call`, `grid`, `rpt_sent`, `rpt_rcvd`, `freq`,
 //!   `my_grid`, `start`, `end`.
