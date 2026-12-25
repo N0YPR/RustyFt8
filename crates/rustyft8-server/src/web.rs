@@ -58,7 +58,10 @@
 //!   `grid`), which is null until a QSO log is kept.
 //!
 //! * `logged` (text): a completed QSO: `call`, `grid`, `rpt_sent`, `rpt_rcvd`, `freq`,
-//!   `my_grid`, `start`, `end`.
+//!   `my_grid`, `start`, `end`. The QSOs logged since the server started (the last
+//!   [`MAX_LOGGED`]) are replayed to every client that connects, each with `"replay":true`, so
+//!   a phone that slept or reloaded still has this session's QSOs (and need not announce them
+//!   again).
 //! * `heardby` (text): who heard us, from PSKReporter, after each query (at most every five
 //!   minutes) and on connect: `{"type":"heardby","call":"N0YPR","generated":...,"minutes":10,
 //!   "spots":[{"call","grid","snr","freq","mode","time","lat","lon"}],"error":null}`. `freq`
@@ -247,6 +250,9 @@ fn error_msg(request: &str, message: &str) -> Utf8Bytes {
     tagged("error", serde_json::json!({ "request": request, "message": message }))
 }
 
+/// How many logged QSOs are kept to replay to clients that connect.
+pub const MAX_LOGGED: usize = 1000;
+
 /// Shared between the audio side and the connection handlers.
 struct Shared {
     tx: broadcast::Sender<Message>,
@@ -266,6 +272,8 @@ struct Catchup {
     station: Option<StationState>,
     /// The last `heardby` message (who heard us, from PSKReporter).
     heardby: Option<Utf8Bytes>,
+    /// This session's QSOs, as `logged` messages marked `"replay":true`, oldest first.
+    logged: VecDeque<Utf8Bytes>,
 }
 
 impl Catchup {
@@ -397,7 +405,7 @@ impl WebServer {
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let (tx, _) = broadcast::channel(QUEUE_LEN);
-        let state = Catchup { history: VecDeque::new(), freqs: Freqs::default(), station: None, heardby: None };
+        let state = Catchup { history: VecDeque::new(), freqs: Freqs::default(), station: None, heardby: None, logged: VecDeque::new() };
         let shared = Arc::new(Shared { tx, state: Mutex::new(state), station: Mutex::new(None) });
 
         let app = Router::new()
@@ -493,6 +501,22 @@ impl WebServer {
         self.shared.broadcast(tagged("heardby", report), |c, m| c.heardby = Some(m.clone()));
     }
 
+    /// A completed QSO: sent to every client, and kept to replay to clients that connect.
+    pub fn send_logged(&self, r: &crate::qso::QsoRecord) {
+        let mut replay = serde_json::to_value(r).expect("serialisable");
+        if let serde_json::Value::Object(m) = &mut replay {
+            m.insert("type".into(), "logged".into());
+            m.insert("replay".into(), true.into());
+        }
+        let replay = Utf8Bytes::from(replay.to_string());
+        self.shared.broadcast(tagged("logged", r), |c, _| {
+            c.logged.push_back(replay);
+            while c.logged.len() > MAX_LOGGED {
+                c.logged.pop_front();
+            }
+        });
+    }
+
     /// Tell every client about something the station did (its event callback).
     pub fn station_event(&self, ev: &StationEvent) {
         let sh = &self.shared;
@@ -504,7 +528,7 @@ impl WebServer {
                 let _ = sh.tx.send(Message::Text(c.state_msg()));
             }
             StationEvent::TxFailed(e) => sh.broadcast(error_msg("tx", e), |_, _| {}),
-            StationEvent::Logged(r) => sh.broadcast(tagged("logged", r), |_, _| {}),
+            StationEvent::Logged(r) => self.send_logged(r),
         }
     }
 }
@@ -556,6 +580,7 @@ fn subscribe(shared: &Shared) -> (broadcast::Receiver<Message>, Vec<Utf8Bytes>) 
     let st = shared.state.lock().unwrap();
     let mut backlog = vec![st.state_msg()];
     backlog.extend(st.heardby.clone());
+    backlog.extend(st.logged.iter().cloned());
     backlog.extend(st.history.iter().map(|(_, m)| m.clone()));
     (shared.tx.subscribe(), backlog)
 }

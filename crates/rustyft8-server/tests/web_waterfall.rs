@@ -147,6 +147,38 @@ fn decodes_are_sent_live_and_replayed_to_late_clients() {
     check(&read_json(&mut late));
 }
 
+#[test]
+fn logged_qsos_are_sent_live_and_replayed_to_late_clients() {
+    use rustyft8_server::qso::QsoRecord;
+    let server = WebServer::start("127.0.0.1:0").unwrap();
+    let mut early = connect(&server);
+    assert_eq!(read_json(&mut early)["type"], "hello");
+    assert_eq!(read_json(&mut early)["type"], "state");
+    wait_for_clients(&server, 1);
+    let rec = |call: &str| QsoRecord {
+        call: call.into(), grid: Some("FN42".into()), rpt_sent: Some("-07".into()), rpt_rcvd: Some("-12".into()),
+        freq: 1234.0, my_grid: "DN70".into(), start: 1_766_448_030.0, end: 1_766_448_090.0,
+    };
+    server.send_logged(&rec("K1ABC"));
+    server.send_logged(&rec("W1AW"));
+    let live = read_json(&mut early);
+    assert_eq!(live["type"], "logged");
+    assert_eq!(live["call"], "K1ABC");
+    assert_eq!(live["rpt_rcvd"], "-12");
+    assert!(live.get("replay").is_none(), "a live QSO is not a replay: {live}");
+    assert_eq!(read_json(&mut early)["call"], "W1AW");
+
+    // A client connecting afterwards gets both, oldest first, marked as replays.
+    let mut late = connect(&server);
+    assert_eq!(read_json(&mut late)["type"], "hello");
+    assert_eq!(read_json(&mut late)["type"], "state");
+    for call in ["K1ABC", "W1AW"] {
+        let m = read_json(&mut late);
+        assert_eq!((m["type"].as_str(), m["call"].as_str(), m["replay"].as_bool()), (Some("logged"), Some(call), Some(true)));
+        assert_eq!(m["grid"], "FN42");
+    }
+}
+
 fn wait_for_clients(server: &WebServer, n: usize) {
     let t0 = Instant::now();
     while server.clients() < n {
