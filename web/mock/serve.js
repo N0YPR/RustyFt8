@@ -13,7 +13,7 @@
 import { WebSocketServer } from "ws";
 import { createServer } from "vite";
 import { FakeStation } from "./station.js";
-import { BAND, rowBins, spots } from "./sample.js";
+import { BAND, rowBins, spots, txRowBins } from "./sample.js";
 
 const port = Number(process.env.MOCK_PORT || 8099);
 const station = new FakeStation({ call: process.env.MOCK_CALL ?? "N0YPR", grid: process.env.MOCK_GRID ?? "DN70" });
@@ -26,11 +26,23 @@ wss.on("connection", (ws) => {
   ws.on("close", client.close);
 });
 
-// Six waterfall rows a second, as the server sends them.
-setInterval(() => station.row(rowBins()), 1000 / 6);
+// Six waterfall rows a second, as the server sends them. While we transmit the receiver is
+// muted: nothing from the band, only our own signal (FT8's tone changes every 0.16 s, about
+// once a row; a Tune tone is steady). The ATU cycle keys the radio's own carrier, not our
+// audio, so it leaves the waterfall empty.
+let symbol = 0;
+setInterval(() => {
+  const s = station.s;
+  if (s.tone) station.row(txRowBins(s.tx, null));
+  else if (s.transmitting) station.row(txRowBins(s.tx, (symbol = (symbol * 5 + 3) % 8)));
+  else if (s.atu_tuning) station.row(txRowBins(-1000, null));
+  else station.row(rowBins());
+}, 1000 / 6);
 
-// Every slot: decodes of the slot just ended at ~12 s, and transmissions when enabled.
+// Every slot: decodes at ~12 s, and transmissions when enabled. A slot we transmitted in
+// (or tuned in) decodes nothing: the receiver was muted.
 let lastDecoded = 0;
+let deafSlot = null;
 setInterval(() => {
   const now = Date.now() / 1000;
   const slot = Math.floor(now / 15) * 15;
@@ -39,7 +51,7 @@ setInterval(() => {
   if (into >= 12 && lastDecoded !== slot) {
     lastDecoded = slot;
     const jitter = (d) => ({ ...d, snr: d.snr + Math.round(Math.random() * 4 - 2), freq: d.freq + Math.round(Math.random() * 6 - 3) });
-    station.decodes(BAND.filter(() => Math.random() < 0.8).map(jitter), { slot });
+    if (deafSlot !== slot) station.decodes(BAND.filter(() => Math.random() < 0.8).map(jitter), { slot });
   }
   const s = station.s, q = station.qso;
   const due = s.tx_enable && q.parity === parity && into >= 0.5 && into < 13.1;
@@ -49,6 +61,7 @@ setInterval(() => {
   } else if (!due && s.transmitting && !s.tone) {
     station.set({ transmitting: false, tx_msg: null });
   }
+  if (s.transmitting || s.atu_tuning) deafSlot = slot;
   if (s.atu_tuning && Math.random() < 0.2) station.set({ atu_tuning: false });
 }, 250);
 

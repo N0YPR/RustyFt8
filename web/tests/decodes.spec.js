@@ -88,3 +88,27 @@ test("the info column is hidden on narrower screens", async ({ page, station }) 
   await page.setViewportSize({ width: 900, height: 800 });
   await expect(cell).toBeHidden();
 });
+
+test("what we transmit is shown in Rx Frequency, in yellow, once per transmission", async ({ page, station }) => {
+  station.set({ tx: 1520, transmitting: true, tx_msg: "CQ N0YPR DN70" });
+  const tx = rxPane(page).locator(".dl-row.tx");
+  await expect(tx).toHaveCount(1);
+  await expect(tx).toContainText("Tx");
+  await expect(tx).toContainText("1520");
+  await expect(tx).toContainText("CQ N0YPR DN70");
+  await expect(tx).toHaveAttribute("title", "Transmitted at 1520 Hz");
+  await expect(rxPane(page).locator(".dl-sep")).toHaveCount(1);
+  await expect(band(page).locator(".dl-row")).toHaveCount(0);  // not in Band Activity
+  station.set({ rx: 1300 });                                    // more state, same transmission
+  station.set({ transmitting: false, tx_msg: null });
+  await expect(page.locator(".tx-pill")).toBeHidden();
+  await expect(tx).toHaveCount(1);
+  await tx.click();
+  expect(station.commands("set_freq")).toEqual([]);            // tapping our own line does nothing
+});
+
+test("a drive-level tone is not listed", async ({ page, station }) => {
+  station.set({ tone: true, transmitting: true, tx_msg: null });
+  await expect(page.locator(".tx-pill")).toBeVisible();
+  await expect(rxPane(page).locator(".dl-row")).toHaveCount(0);
+});

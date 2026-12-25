@@ -37,7 +37,9 @@ commands, and follows the server's rules where the UI depends on them: nothing t
 without a callsign, identity changes are refused mid-QSO, and frequencies are clamped.
 `npm run mock` wraps it in a websocket on port 8099 (`MOCK_PORT`). The fake streams a
 waterfall, decodes a canned band (`mock/sample.js`) every slot, reports a few PSKReporter spots,
-and keys "transmissions" in the right slots once Enable TX is on. `MOCK_CALL= npm run mock`
+and keys "transmissions" in the right slots once Enable TX is on. While it transmits, the
+waterfall goes quiet except for our own signal at the TX frequency (the receiver is muted), and
+that slot decodes nothing. `MOCK_CALL= npm run mock`
 starts it with no callsign, as a fresh server starts.
 
 The fake follows the protocol as documented in `web.rs`; it isn't generated from the server.

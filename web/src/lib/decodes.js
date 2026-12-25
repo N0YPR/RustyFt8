@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The two WSJT-X decode panes: Band Activity (everything) and Rx Frequency (decodes within
-// 10 Hz of the RX frequency when they arrived). Each is a list of slot separators and decodes.
+// 10 Hz of the RX frequency when they arrived), plus what we transmit in Rx Frequency. Each is a
+// list of slot separators and entries.
 
-import { markRaw, shallowReactive } from "vue";
+import { markRaw, shallowReactive, watch } from "vue";
 
 export const RX_WINDOW_HZ = 10;   // as WSJT-X
 const MAX_ENTRIES = 400;
+const SLOT_SECS = 15;              // FT8; transmissions are filed under the slot they start in
 
 export function createDecodeStore(conn) {
   const band = shallowReactive([]);
@@ -46,6 +48,27 @@ export function createDecodeStore(conn) {
     const f = conn.state.freqs;
     if (f) append(rx, msg, fresh.filter((d) => Math.abs(d.freq - f.rx) <= RX_WINDOW_HZ), live);
     if (seen.size > 20000) for (const k of seen) if (parseFloat(k) < msg.slot - 3600) seen.delete(k);
+  });
+
+  // What we transmit goes in the Rx Frequency pane too, in its slot, as WSJT-X shows it. The
+  // server has no transmit event (it is just `state`), so a line is added when `state` says
+  // a message started going out. A drive-level tone (no message) adds nothing.
+  watch(() => [conn.state.station?.transmitting, conn.state.station?.tx_msg], ([on, text]) => {
+    if (!on || !text) return;
+    const st = conn.state.station;
+    const now = Date.now() / 1000;
+    const slot = Math.floor(now / SLOT_SECS) * SLOT_SECS;
+    const key = slot + "|tx|" + text;   // starts with the slot, so the pruning below sees its age
+    if (seen.has(key)) return;
+    seen.add(key);
+    const add = [];
+    if (lastSep.get(rx) !== slot) {
+      add.push(markRaw({ id: nextId++, sep: true, slot, mode: "FT8" }));
+      lastSep.set(rx, slot);
+    }
+    add.push(markRaw({ id: nextId++, tx: true, slot, freq: st.tx, msg: text, fresh: true }));
+    rx.push(...add);
+    if (rx.length > MAX_ENTRIES) rx.splice(0, rx.length - MAX_ENTRIES);
   });
 
   return { band, rx };

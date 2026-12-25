@@ -52,6 +52,24 @@ export function spots(now = Date.now() / 1000) {
   });
 }
 
+/**
+ * A waterfall row while we transmit: the receiver is muted, so only a low floor and our own
+ * signal (the radio's monitor of what we send) at `txHz`. `tone` is which of FT8's 8 tones,
+ * 6.25 Hz apart, is going out (a pseudo-random sequence, not a real encoding); null sends a
+ * steady tone at `txHz` (Tune).
+ */
+export function txRowBins(txHz, tone, n = 1600, binHz = 3.125) {
+  const bins = new Uint8Array(n);
+  for (let i = 0; i < n; i++) bins[i] = 8 + ((i * 7919) % 9);
+  const i = Math.round((txHz + (tone ?? 0) * 6.25) / binHz);
+  if (i >= 0 && i < n) {
+    bins[i] = 250;
+    if (i > 0) bins[i - 1] = 140;
+    if (i + 1 < n) bins[i + 1] = 140;
+  }
+  return bins;
+}
+
 /** A waterfall row of `n` bins with noise and the BAND signals (8 tones, 6.25 Hz apart). */
 export function rowBins(n = 1600, binHz = 3.125, seed = Math.random()) {
   const bins = new Uint8Array(n);

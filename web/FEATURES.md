@@ -127,6 +127,15 @@ engine takes over.
 - [tapping a decode moves RX to it](tests/decodes.spec.js#L68)
 - [the reply button answers the decode as received](tests/decodes.spec.js#L75)
 
+**What we transmit** is listed in Rx Frequency too, as in WSJT-X: one yellow line per
+transmission, in the slot it went out, with "Tx" in place of the SNR, plus the TX frequency
+and the message. The UI adds the line when `state` says a message started going out. The
+server keeps no history of transmissions, so a phone that connects later doesn't see earlier
+ones. A drive-level tone isn't listed.
+
+- [what we transmit is shown in Rx Frequency, in yellow, once per transmission](tests/decodes.spec.js#L92)
+- [a drive-level tone is not listed](tests/decodes.spec.js#L110)
+
 Not covered by an automated test yet: the new-decode flash, and auto-scrolling, which follows
 new decodes unless you've scrolled up.
 

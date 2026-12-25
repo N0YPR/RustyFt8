@@ -2,7 +2,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- One WSJT-X decode pane: slot separators and decodes, newest at the bottom. It follows new
      decodes unless the user has scrolled up to read older ones. Tapping a row moves RX to it;
-     its reply button answers it. Messages to you are highlighted, as in WSJT-X. -->
+     its reply button answers it. Messages to you are highlighted, as in WSJT-X, and what we
+     transmitted shows in yellow. -->
 <script setup>
 import { nextTick, ref, watch } from "vue";
 import { utc } from "../lib/waterfall.js";
@@ -30,6 +31,12 @@ watch(() => props.entries.length, async () => {
       <p v-if="!entries.length" class="dl-empty">{{ empty }}</p>
       <template v-for="e in entries" :key="e.id">
         <div v-if="e.sep" class="dl-sep">{{ utc(e.slot) }} · {{ e.mode }}</div>
+        <div v-else-if="e.tx" class="dl-row tx" :class="{ fresh: e.fresh }" :title="`Transmitted at ${e.freq} Hz`">
+          <span class="n">Tx</span>
+          <span class="n dt"></span>
+          <span class="n">{{ Math.round(e.freq) }}</span>
+          <span class="msg">{{ e.msg }}</span>
+        </div>
         <div v-else class="dl-row" :class="{ cq: e.cq, me: toMe(e), fresh: e.fresh, ap: e.ap && e.ap !== 9, rescue: e.ap === 9 }"
           @click="emit('pick', e)">
           <span class="n">{{ e.snr }}</span>
@@ -63,6 +70,9 @@ watch(() => props.entries.length, async () => {
 .dl-row .n { text-align: right; font-variant-numeric: tabular-nums; }
 .dl-row .dt { display: none; }
 .dl-row .msg { overflow-wrap: anywhere; }
+/* What we sent, yellow as in WSJT-X. */
+.dl-row.tx { background: rgba(255, 214, 10, 0.2); cursor: default; }
+.dl-row.tx .msg { color: #ffe680; }
 .dl-row.cq { background: rgba(60, 207, 110, 0.13); }
 .dl-row.cq .msg { color: var(--rf-cq); }
 .dl-row.ap .msg::after { content: " a"; color: var(--bs-secondary-color); }
