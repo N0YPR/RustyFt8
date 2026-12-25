@@ -59,6 +59,11 @@
 //!
 //! * `logged` (text): a completed QSO: `call`, `grid`, `rpt_sent`, `rpt_rcvd`, `freq`,
 //!   `my_grid`, `start`, `end`.
+//! * `heardby` (text): who heard us, from PSKReporter, after each query (at most every five
+//!   minutes) and on connect: `{"type":"heardby","call":"N0YPR","generated":...,"minutes":10,
+//!   "spots":[{"call","grid","snr","freq","mode","time","lat","lon"}],"error":null}`. `freq`
+//!   is RF Hz; `minutes` is the window asked for; `error` says why the last query failed (the
+//!   spots are then the last good ones still inside the window).
 //! * `error` (text): to the client whose request failed,
 //!   `{"type":"error","request":"transmit","message":"..."}`; and to every client when a
 //!   transmission fails (PTT refused, audio device gone), with `"request":"tx"`.
@@ -259,6 +264,8 @@ struct Catchup {
     freqs: Freqs,
     /// The station's last reported state, once one is attached.
     station: Option<StationState>,
+    /// The last `heardby` message (who heard us, from PSKReporter).
+    heardby: Option<Utf8Bytes>,
 }
 
 impl Catchup {
@@ -390,7 +397,7 @@ impl WebServer {
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let (tx, _) = broadcast::channel(QUEUE_LEN);
-        let state = Catchup { history: VecDeque::new(), freqs: Freqs::default(), station: None };
+        let state = Catchup { history: VecDeque::new(), freqs: Freqs::default(), station: None, heardby: None };
         let shared = Arc::new(Shared { tx, state: Mutex::new(state), station: Mutex::new(None) });
 
         let app = Router::new()
@@ -479,6 +486,13 @@ impl WebServer {
         self.station_event(&StationEvent::State(state));
     }
 
+    /// Tell every client who heard us (a PSKReporter query's outcome), and remember it for
+    /// clients that connect later.
+    #[cfg(feature = "pskreporter")]
+    pub fn send_heardby(&self, report: &crate::pskreporter::HeardReport) {
+        self.shared.broadcast(tagged("heardby", report), |c, m| c.heardby = Some(m.clone()));
+    }
+
     /// Tell every client about something the station did (its event callback).
     pub fn station_event(&self, ev: &StationEvent) {
         let sh = &self.shared;
@@ -541,6 +555,7 @@ async fn upgrade(ws: WebSocketUpgrade, State(shared): State<Arc<Shared>>) -> imp
 fn subscribe(shared: &Shared) -> (broadcast::Receiver<Message>, Vec<Utf8Bytes>) {
     let st = shared.state.lock().unwrap();
     let mut backlog = vec![st.state_msg()];
+    backlog.extend(st.heardby.clone());
     backlog.extend(st.history.iter().map(|(_, m)| m.clone()));
     (shared.tx.subscribe(), backlog)
 }

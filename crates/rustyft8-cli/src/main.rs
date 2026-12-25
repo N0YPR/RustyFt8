@@ -279,6 +279,16 @@ enum Cmd {
         /// Start with Hold TX frequency on: answering a station leaves TX where it is
         #[arg(long)]
         hold_tx: bool,
+        /// Do not ask PSKReporter who heard us (it is asked every 5 minutes once a callsign is set)
+        #[arg(long)]
+        no_psk: bool,
+        /// How far back to ask PSKReporter for reports of us, minutes (max 1440)
+        #[arg(long, default_value_t = 10)]
+        psk_minutes: u32,
+        /// Also send the stations we decode to PSKReporter (off by default; needs a callsign,
+        /// a grid and a known dial frequency, e.g. from --rigctld)
+        #[arg(long)]
+        psk_send: bool,
     },
     /// Print the 79 channel tones of a message.
     Tones { message: String },
@@ -472,10 +482,12 @@ fn main() {
         Cmd::Listen {
             source, file, web, host, port, freq, device, channel, ft4, depth, clock, seconds,
             call, grid, cty, tx_device, tx_wav, rigctld, data_ptt, tx_level, hold_tx,
+            no_psk, psk_minutes, psk_send,
         } => {
             let my_grid = grid.clone();
             let tx = TxOpts { call, grid, device: tx_device, wav: tx_wav, rigctld, data_ptt, level: tx_level, hold_tx };
-            let opts = ListenOpts { file: file.as_deref(), web: web.as_deref(), tx, grid: my_grid, cty };
+            let psk = PskOpts { query: !no_psk, minutes: psk_minutes, send: psk_send };
+            let opts = ListenOpts { file: file.as_deref(), web: web.as_deref(), tx, grid: my_grid, cty, psk };
             listen(&source, &host, port, freq, device.as_deref(), &channel, ft4, depth, &clock, seconds, opts);
         }
         Cmd::Tones { message } => {
@@ -535,6 +547,14 @@ struct ListenOpts<'a> {
     tx: TxOpts,
     grid: String,
     cty: Option<String>,
+    psk: PskOpts,
+}
+
+/// `listen`'s PSKReporter options.
+struct PskOpts {
+    query: bool,
+    minutes: u32,
+    send: bool,
 }
 
 /// The decode enricher for the web UI: your grid, and the newest cty.dat available.
@@ -868,6 +888,40 @@ fn listen(
             Some(start_station(opts.tx, &w.server, fixed_dial))
         }
     };
+    // PSKReporter: who heard us (every 5 minutes, once a callsign is set), and - only when
+    // asked for - uploading what we hear.
+    let _psk_monitor = match (&station, &web) {
+        (Some(st), Some(w)) if opts.psk.query => {
+            let (st, server) = (st.clone(), w.server.clone());
+            eprintln!("PSKReporter: asking who heard us every 5 minutes, last {} min", opts.psk.minutes);
+            Some(rustyft8_server::pskreporter::Monitor::start(
+                opts.psk.minutes,
+                move || Some(st.my_call()).filter(|c| !c.is_empty()),
+                move |report| server.send_heardby(report),
+            ))
+        }
+        _ => None,
+    };
+    let mut uploader = match &station {
+        Some(_) if opts.psk.send => {
+            use rustyft8_server::pskreporter::uploader::{Uploader, HOST, PORT, SEND_INTERVAL};
+            match Uploader::start((HOST, PORT), &format!("RustyFT8 {}", env!("CARGO_PKG_VERSION")), std::time::Duration::from_secs(SEND_INTERVAL)) {
+                Ok(u) => {
+                    eprintln!("PSKReporter: sending the stations we decode (--psk-send)");
+                    Some(u)
+                }
+                Err(e) => {
+                    eprintln!("PSKReporter: cannot send ({e}); carrying on without");
+                    None
+                }
+            }
+        }
+        None if opts.psk.send => {
+            eprintln!("--psk-send needs --web (for the callsign and grid)");
+            std::process::exit(2);
+        }
+        _ => None,
+    };
     eprintln!("{:>4} {:>5} {:>5}    message", "SNR", "DT", "Hz");
 
     if ft4 {
@@ -932,6 +986,25 @@ fn listen(
                     })
                     .collect();
                 server.send_decodes("FT8", ev.slot_start, web_stage(&ev.stage), &list);
+                // PSKReporter (with --psk-send): each sender heard, at its RF frequency, so only
+                // when the dial is known; the grid only when the message carried one.
+                if let (Some(u), Some(st)) = (uploader.as_mut(), &st) {
+                    let state = st.state();
+                    u.set_local_station(&state.qso.my_call, &state.qso.my_grid);
+                    if let (Some(dial), false) = (state.dial, state.qso.my_grid.is_empty()) {
+                        for d in &list {
+                            let Some(info) = &d.info else { continue };
+                            u.add_spot(rustyft8_server::pskreporter::Spot {
+                                callsign: info.call.clone(),
+                                locator: if info.grid_in_msg { info.grid.clone().unwrap_or_default() } else { String::new() },
+                                snr: d.snr,
+                                frequency: dial + d.freq.max(0.0).round() as u64,
+                                mode: "FT8".into(),
+                                time: ev.slot_start as u32,
+                            });
+                        }
+                    }
+                }
             }
             if let Some(st) = &st {
                 let rx: Vec<_> = ev.decodes.iter().map(|d| rustyft8_server::qso::Rx::from_decoded(d, ev.slot_start)).collect();

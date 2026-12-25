@@ -419,6 +419,7 @@ fn halt_cuts_the_transmission_and_unkeys_at_once() {
     assert_eq!(rec.ptt.lock().unwrap().last(), Some(&false));
 }
 
+#[cfg(feature = "web")]
 #[test]
 fn the_websocket_drives_the_station() {
     use rustyft8_server::web::WebServer;

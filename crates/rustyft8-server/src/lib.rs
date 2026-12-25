@@ -14,6 +14,7 @@
 //! * [`tx`] - transmitting: encoding, PTT and slot timing.
 //! * [`rig`] - radio control: PTT, frequency and mode via Hamlib's `rigctld`.
 //! * [`enrich`] - who sent each decode, where they are, how far: grid, distance, country, state.
+//! * `pskreporter` - who heard us, and uploading what we hear (feature `pskreporter`).
 //! * [`station`] - what the operator controls: Enable TX, raw transmissions and the QSO engine.
 //!
 //! Unlike the decoder, nothing here is verified against WSJT-X: its sequencing lives in GUI
@@ -28,3 +29,5 @@ pub mod tx;
 pub mod rig;
 pub mod station;
 pub mod enrich;
+#[cfg(feature = "pskreporter")]
+pub mod pskreporter;

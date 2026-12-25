@@ -69,6 +69,7 @@ fn a_newer_local_copy_wins_and_an_older_or_broken_one_does_not() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(feature = "web")] // Info is serialisable only with the web feature
 #[test]
 fn info_json_has_every_field_with_new_as_null() {
     let mut e = Enricher::new(Some("DN70"), Some(Cty::bundled()));
