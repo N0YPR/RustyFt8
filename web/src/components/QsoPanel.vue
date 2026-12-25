@@ -3,7 +3,7 @@
 <!-- The QSO: status, Tx1..Tx6, free text, and the transmit controls. Everything shown comes from
      the server's `state`; every button sends a command and waits for the next `state`. -->
 <script setup>
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 
 const props = defineProps({ conn: Object });
 const emit = defineEmits(["identity"]);
@@ -20,17 +20,35 @@ const next = computed(() => {
   return q.raw || q.messages[(q.tx_number || 6) - 1] || "";
 });
 
-const PROGRESS = {
-  calling: "", replying: "sent my grid", report: "sent a report", roger_report: "sent R + report",
-  rogers: "sent RR73", signoff: "sent 73",
+// What each of Tx1..Tx6 is, for the status line.
+const STEP = { 1: "my grid", 2: "a report", 3: "R + report", 4: "RR73", 5: "73", 6: "CQ" };
+// The last message that actually went out, so the status can tell "sent" from "about to
+// send". The server's `progress` cannot: like WSJT-X's, it moves as soon as a message is
+// queued. (A phone that connects mid-QSO has not seen the last transmission, so it says
+// "goes out next" until the next one.)
+const sent = ref(null);
+watch(() => [st.value?.transmitting, st.value?.tx_msg], ([on, msg]) => { if (on && msg) sent.value = msg; });
+watch(() => qso.value?.partner, () => { sent.value = null; });
+const stepOf = (msg) => {
+  const i = qso.value?.messages.indexOf(msg) ?? -1;
+  return i >= 0 ? STEP[i + 1] : msg;
 };
 const status = computed(() => {
-  const q = qso.value;
-  if (!st.value) return "Waiting for the server…";
+  const s = st.value, q = qso.value;
+  if (!s) return "Waiting for the server…";
   if (!q) return "This server has no station.";
+  const going = s.transmitting && !s.tone ? s.tx_msg : null;
+  if (q.partner) {
+    const p = q.partner, what = STEP[q.tx_number];
+    if (going) return `Working ${p} · sending ${stepOf(going)}`;
+    if (q.raw) return `Free text queued: ${q.raw}`;
+    if (!s.tx_enable) return `Working ${p} · ${what} is next (Enable TX is off)`;
+    if (sent.value === next.value) return `Working ${p} · sent ${what}, waiting for a reply`;
+    return `Working ${p} · ${what} goes out next`;
+  }
   if (q.raw) return `Free text queued: ${q.raw}`;
-  if (q.partner) return `Working ${q.partner}${PROGRESS[q.progress] ? " · " + PROGRESS[q.progress] : ""}`;
-  if (st.value.tx_enable && q.calling_cq) return `Calling CQ (${q.parity} slots)`;
+  if (s.tx_enable && q.calling_cq) return `Calling CQ (${q.parity} slots)`;
+  if (going) return `Sending ${going}`; // the last 73 of a QSO, already logged
   return "Idle: reply to a decode, or Call CQ";
 });
 const why = computed(() => {

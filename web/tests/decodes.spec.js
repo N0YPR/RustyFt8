@@ -82,7 +82,7 @@ test("the reply button answers the decode as received", async ({ page, station }
   await page.getByRole("button", { name: "Reply to CQ AB9QT EN55" }).first().click();
   const sent = await expectSent(station, "answer", { msg: "CQ AB9QT EN55" });
   expect(sent).toEqual({ type: "answer", slot: msg.slot, snr: -7, dt: 0.2, freq: 1554, msg: "CQ AB9QT EN55" });
-  await expect(page.locator(".qso .status")).toHaveText("Working AB9QT · sent my grid");
+  await expect(page.locator(".qso .status")).toHaveText("Working AB9QT · my grid goes out next");
   expect(station.commands("set_freq")).toEqual([]); // the reply button does not also tap the row
 });
 
@@ -123,7 +123,7 @@ test("double-clicking a decode answers it", async ({ page, station }) => {
   await band(page).locator(".dl-row", { hasText: "CQ VK3QQ QF22" }).dblclick();
   const sent = await expectSent(station, "answer", { msg: "CQ VK3QQ QF22" });
   expect(sent.slot).toBe(msg.slot);
-  await expect(page.locator(".qso .status")).toHaveText("Working VK3QQ · sent my grid");
+  await expect(page.locator(".qso .status")).toHaveText("Working VK3QQ · my grid goes out next");
 });
 
 test("two taps on different decodes are not a double-tap", async ({ page, station }) => {

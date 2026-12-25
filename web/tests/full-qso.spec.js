@@ -35,10 +35,15 @@ test("answering a CQ: double-tap it, then the QSO runs to the log by itself", as
   let slot = lastSlot();
   station.decodes(b.decodesFor(slot, { jitter: false }), { slot });
   await band(page).locator(".dl-row", { hasText: "CQ AB9QT EN55" }).dblclick();
-  await expect(status(page)).toHaveText("Working AB9QT · sent my grid");
+  await expect(status(page)).toHaveText("Working AB9QT · my grid goes out next");
   expect(station.qso.parity).toBe(parityOf(slot + 15));
 
-  expect(slotTick(station, b, (slot += 15))).toEqual({ sent: "AB9QT N0YPR DN70" });
+  // Our slot: sending, then sent and waiting.
+  expect(station.startTx((slot += 15))).toBe("AB9QT N0YPR DN70");
+  b.sent(slot, "AB9QT N0YPR DN70");
+  await expect(status(page)).toHaveText("Working AB9QT · sending my grid");
+  station.endTx();
+  await expect(status(page)).toHaveText("Working AB9QT · sent my grid, waiting for a reply");
   await expect(rxPane(page).locator(".dl-row.tx", { hasText: "AB9QT N0YPR DN70" })).toBeVisible();
 
   slotTick(station, b, (slot += 15)); // AB9QT sends us a report
@@ -46,7 +51,7 @@ test("answering a CQ: double-tap it, then the QSO runs to the log by itself", as
   await expect(chip(page, "R+RPT")).toHaveAttribute("aria-pressed", "true");
 
   expect(slotTick(station, b, (slot += 15))).toEqual({ sent: "AB9QT N0YPR R-07" });
-  await expect(status(page)).toHaveText("Working AB9QT · sent R + report");
+  await expect(status(page)).toHaveText("Working AB9QT · sent R + report, waiting for a reply");
 
   slotTick(station, b, (slot += 15)); // RR73
   await expect(rxPane(page).locator(".dl-row.me", { hasText: "N0YPR AB9QT RR73" })).toBeVisible();
@@ -68,7 +73,7 @@ test("calling CQ: a station answers and the QSO runs to the log", async ({ page,
 
   expect(slotTick(station, b, slot)).toEqual({ sent: "CQ N0YPR DN70" });
   slotTick(station, b, (slot += 15)); // K1SIM answers
-  await expect(status(page)).toHaveText("Working K1SIM · sent a report");
+  await expect(status(page)).toHaveText("Working K1SIM · a report goes out next");
   await expect(rxPane(page).locator(".dl-row.me", { hasText: "N0YPR K1SIM FN42" })).toBeVisible();
 
   expect(slotTick(station, b, (slot += 15))).toEqual({ sent: "K1SIM N0YPR -20" });
@@ -89,7 +94,7 @@ test("a message that goes unanswered is sent again", async ({ page, station }) =
   await page.getByRole("button", { name: "Reply to CQ VE3KP FN03" }).first().click();
   expect(slotTick(station, b, (slot += 15))).toEqual({ sent: "VE3KP N0YPR DN70" }); // not heard
   slotTick(station, b, (slot += 15));
-  await expect(status(page)).toHaveText("Working VE3KP · sent my grid");
+  await expect(status(page)).toHaveText("Working VE3KP · sent my grid, waiting for a reply");
   expect(slotTick(station, b, (slot += 15))).toEqual({ sent: "VE3KP N0YPR DN70" }); // again; heard now
   slotTick(station, b, (slot += 15));
   await expect(rxPane(page).locator(".dl-row.me", { hasText: "N0YPR VE3KP" })).toBeVisible();

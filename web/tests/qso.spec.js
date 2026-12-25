@@ -17,9 +17,24 @@ test("idle, calling CQ, working a station and free text each have a status line"
   await expect(qso(page).locator(".next")).toHaveText("next: CQ N0YPR DN70");
 
   answerK1ABC(station);
-  await expect(status(page)).toHaveText("Working K1ABC · sent my grid");
-  station.set({ qso: { progress: "roger_report" } });
-  await expect(status(page)).toHaveText("Working K1ABC · sent R + report");
+  await expect(status(page)).toHaveText("Working K1ABC · my grid goes out next");
+  station.set({ tx_enable: false });
+  await expect(status(page)).toHaveText("Working K1ABC · my grid is next (Enable TX is off)");
+  station.set({ tx_enable: true, qso: { raw: "TNX 73" } });
+  await expect(status(page)).toHaveText("Free text queued: TNX 73");
+});
+
+test("the status says what is being sent, then what was sent, until the reply comes", async ({ page, station }) => {
+  answerK1ABC(station);
+  await expect(status(page)).toHaveText("Working K1ABC · my grid goes out next");
+  station.set({ transmitting: true, tx_msg: "K1ABC N0YPR DN70" });
+  await expect(status(page)).toHaveText("Working K1ABC · sending my grid");
+  station.set({ transmitting: false, tx_msg: null });
+  await expect(status(page)).toHaveText("Working K1ABC · sent my grid, waiting for a reply");
+  await expect(qso(page).locator(".next")).toHaveText("next: K1ABC N0YPR DN70"); // sent again unless they reply
+  station.set({ qso: { tx_number: 3, progress: "roger_report" } }); // their report arrived
+  await expect(status(page)).toHaveText("Working K1ABC · R + report goes out next");
+  await expect(qso(page).locator(".next")).toHaveText("next: K1ABC N0YPR R-12");
 });
 
 test("TX frequency and slot parity are shown", async ({ page, station }) => {

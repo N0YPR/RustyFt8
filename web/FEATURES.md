@@ -56,7 +56,7 @@ below. The clock is the UTC time of the newest waterfall row: the server's time,
 phone's.
 
 - [the clock follows the waterfall's UTC time](tests/station.spec.js#L76)
-- [the message going out is shown while transmitting](tests/qso.spec.js#L116) (TX pill)
+- [the message going out is shown while transmitting](tests/qso.spec.js#L131) (TX pill)
 
 ## Waterfall
 
@@ -166,27 +166,36 @@ new decodes unless you've scrolled up.
 
 - idle;
 - calling CQ, with the slot parity;
-- working a station, with the last step sent ("sent my grid", "sent a report", …);
+- working a station, saying what's actually happening with the current step: "my grid goes
+  out next" before the first transmission, "sending my grid" while it goes out, then "sent my
+  grid, waiting for a reply" until their answer is decoded and the next step is queued (or
+  "is next (Enable TX is off)");
 - a queued free-text message.
 
-It also shows the message queued next while Enable TX is on, the message going out while
-transmitting ("TX tone" for a tone, "ATU tuning…" while the radio tunes), and the TX audio
-frequency and slot parity.
+The server's `progress` value moves as soon as a message is queued, as WSJT-X's does, so the
+UI tracks what actually went out itself. A phone that connects mid-QSO says "goes out next"
+until it sees the next transmission.
+
+It also shows the message queued next while Enable TX is on (it stays the same, and is sent
+again, until the other station's reply is decoded), the message going out while transmitting
+("TX tone" for a tone, "ATU tuning…" while the radio tunes), and the TX audio frequency and
+slot parity.
 
 - [idle, calling CQ, working a station and free text each have a status line](tests/qso.spec.js#L12)
-- [TX frequency and slot parity are shown](tests/qso.spec.js#L25)
-- [the message going out is shown while transmitting](tests/qso.spec.js#L116)
+- [the status says what is being sent, then what was sent, until the reply comes](tests/qso.spec.js#L27)
+- [TX frequency and slot parity are shown](tests/qso.spec.js#L40)
+- [the message going out is shown while transmitting](tests/qso.spec.js#L131)
 
 **Step chips.** GRID, RPT, R+RPT, RR73, 73 and CQ are Tx1 to Tx6. Each chip's tooltip shows the
 full message. The queued one is highlighted, and tapping a chip sends `set_tx_msg` to jump the
 QSO ahead or back. Without a partner only CQ is available.
 
-- [step chips show Tx1..Tx6 and jump the QSO to that step](tests/qso.spec.js#L31)
-- [without a partner only the CQ chip is available](tests/qso.spec.js#L44)
+- [step chips show Tx1..Tx6 and jump the QSO to that step](tests/qso.spec.js#L46)
+- [without a partner only the CQ chip is available](tests/qso.spec.js#L59)
 
 **Free text.** Up to 13 characters. Send queues it as a raw message and turns Enable TX on.
 
-- [free text queues a raw message and turns on Enable TX](tests/qso.spec.js#L50)
+- [free text queues a raw message and turns on Enable TX](tests/qso.spec.js#L65)
 
 **Transmit controls.**
 
@@ -200,24 +209,24 @@ QSO ahead or back. Without a partner only CQ is available.
 
 Each toggle shows the server's state rather than what was tapped.
 
-- [Enable TX toggles and shows the server's state](tests/qso.spec.js#L62)
-- [Halt stops everything](tests/qso.spec.js#L72)
-- [Stop QSO forgets the partner](tests/qso.spec.js#L81)
-- [Hold TX frequency toggles](tests/qso.spec.js#L89)
-- [Tone keys a steady tone and shows it](tests/qso.spec.js#L97)
-- [ATU starts the radio's tuner, and is only offered with rig control](tests/qso.spec.js#L107)
+- [Enable TX toggles and shows the server's state](tests/qso.spec.js#L77)
+- [Halt stops everything](tests/qso.spec.js#L87)
+- [Stop QSO forgets the partner](tests/qso.spec.js#L96)
+- [Hold TX frequency toggles](tests/qso.spec.js#L104)
+- [Tone keys a steady tone and shows it](tests/qso.spec.js#L112)
+- [ATU starts the radio's tuner, and is only offered with rig control](tests/qso.spec.js#L122)
 
 **When it can't transmit.** Without a callsign, the transmit controls are disabled and the bar
 says why, with a link to the *My station* dialog. Without a transmitter, it says how to start
 the server with one.
 
-- [transmit controls are disabled and say why](tests/qso.spec.js#L125) (no callsign)
-- [says how to attach one](tests/qso.spec.js#L138) (no transmitter)
+- [transmit controls are disabled and say why](tests/qso.spec.js#L140) (no callsign)
+- [says how to attach one](tests/qso.spec.js#L153) (no transmitter)
 
 **Notices.** Errors from the server, including a failed transmission, and logged QSOs show
 briefly at the top of the screen.
 
-- [server errors and logged QSOs appear as notices](tests/qso.spec.js#L144)
+- [server errors and logged QSOs appear as notices](tests/qso.spec.js#L159)
 
 ## Whole QSOs
 
@@ -228,9 +237,9 @@ once RR73 or 73 has gone out. The test steps through the slots itself, so the re
 depend on timing.
 
 - [answering a CQ: double-tap it, then the QSO runs to the log by itself](tests/full-qso.spec.js#L33)
-- [calling CQ: a station answers and the QSO runs to the log](tests/full-qso.spec.js#L62)
-- [a message that goes unanswered is sent again](tests/full-qso.spec.js#L85)
-- [the station we are working stops calling CQ meanwhile](tests/full-qso.spec.js#L99)
+- [calling CQ: a station answers and the QSO runs to the log](tests/full-qso.spec.js#L67)
+- [a message that goes unanswered is sent again](tests/full-qso.spec.js#L90)
+- [the station we are working stops calling CQ meanwhile](tests/full-qso.spec.js#L104)
 
 These tests check the UI against the fake's engine, not the server's own engine, which has
 its own tests in `crates/rustyft8-server`.
