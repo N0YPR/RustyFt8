@@ -14,6 +14,7 @@ const DEFAULTS = {
   labels: "all",      // callsign labels on the waterfall: none, cq, all
   mode: "FT8",        // slot period for the waterfall's slot lines: FT8 15 s, FT4 7.5 s
   view: "decodes",    // the phone-sized layout's current view
+  panel: "waterfall", // what the top pane shows: waterfall or globe
 };
 
 const KEY = "rustyft8.settings";

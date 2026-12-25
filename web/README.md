@@ -42,6 +42,15 @@ npm run dev       # open the printed address (also reachable from a phone on the
 | `src/lib/waterfall.js` | the scale, spectrum and waterfall canvases: framework-free drawing code |
 | `src/components/` | the Vue components |
 
+## Globe
+
+`src/lib/globe.js` draws who we hear (our decodes that carry a grid) and who hears us
+(PSKReporter's `heardby` from the server) as great-circle arcs on a globe, ported from the
+pskreporter-visualization-play page. The map outlines in `public/geo/` (coastlines, countries,
+states) came from that project as well, converted from its `dataLoaded(...)` script files to
+plain JSON; they look like Natural Earth data (public domain), but their source should be
+confirmed. Only the coarse coastline loads at first; the detailed layers load when you zoom in.
+
 ## Without Node
 
 A Rust-only build still works. Without npm, `build.rs` embeds whatever `dist/` holds, or nothing,

@@ -14,6 +14,7 @@ import { createDecodeStore } from "./lib/decodes.js";
 import { createSettings } from "./lib/settings.js";
 import { utc } from "./lib/waterfall.js";
 import WaterfallView from "./components/WaterfallView.vue";
+import GlobeView from "./components/GlobeView.vue";
 import DecodeList from "./components/DecodeList.vue";
 import QsoPanel from "./components/QsoPanel.vue";
 import FreqBar from "./components/FreqBar.vue";
@@ -44,6 +45,13 @@ function changeDial() {
   const v = window.prompt("Dial frequency, kHz (e.g. 14074)", station.value.dial ? String(station.value.dial / 1000) : "");
   const khz = parseFloat(v ?? "");
   if (Number.isFinite(khz) && khz > 0) conn.send("set_dial", { hz: Math.round(khz * 1000) });
+}
+// Phone: one switch for Decodes, Waterfall and Globe (the last two share the top pane).
+const phoneTabs = [{ id: "decodes", label: "Decodes" }, { id: "waterfall", label: "Waterfall" }, { id: "globe", label: "Globe" }];
+const phoneTab = computed(() => (settings.view === "decodes" ? "decodes" : settings.panel));
+function choosePhoneTab(id) {
+  if (id === "decodes") settings.view = "decodes";
+  else { settings.view = "waterfall"; settings.panel = id; }
 }
 // Answer a decode, as double-clicking does in WSJT-X.
 const reply = (d) => conn.send("answer", { slot: d.slot, snr: d.snr, dt: d.dt, freq: d.freq, msg: d.msg });
@@ -80,9 +88,9 @@ const pick = (d) => conn.setFreq("rx", d.freq);
     </header>
 
     <nav class="phone-tabs nav nav-underline nav-fill d-md-none" role="tablist">
-      <button v-for="v in ['decodes', 'waterfall']" :key="v" type="button" role="tab" class="nav-link"
-        :class="{ active: settings.view === v }" :aria-selected="settings.view === v" @click="settings.view = v">
-        {{ v === "decodes" ? "Decodes" : "Waterfall" }}
+      <button v-for="t in phoneTabs" :key="t.id" type="button" role="tab" class="nav-link"
+        :class="{ active: phoneTab === t.id }" :aria-selected="phoneTab === t.id" @click="choosePhoneTab(t.id)">
+        {{ t.label }}
       </button>
     </nav>
 
@@ -90,7 +98,17 @@ const pick = (d) => conn.setFreq("rx", d.freq);
 
     <main class="app-main">
       <section class="wf-pane" :class="{ 'phone-off': settings.view !== 'waterfall' }">
-        <WaterfallView :conn="conn" :settings="settings" @clock="clock = $event" />
+        <!-- Both stay mounted, so the waterfall keeps drawing while the globe is shown. -->
+        <div class="pane" :class="{ hidden: settings.panel !== 'waterfall' }">
+          <WaterfallView :conn="conn" :settings="settings" @clock="clock = $event" />
+        </div>
+        <div class="pane" :class="{ hidden: settings.panel !== 'globe' }">
+          <GlobeView :conn="conn" :store="store" :visible="settings.panel === 'globe'" />
+        </div>
+        <div class="pane-switch d-none d-md-flex" role="tablist" aria-label="Top pane">
+          <button v-for="p in ['waterfall', 'globe']" :key="p" type="button" role="tab" :class="{ on: settings.panel === p }"
+            :aria-selected="settings.panel === p" @click="settings.panel = p">{{ p === "waterfall" ? "Waterfall" : "Globe" }}</button>
+        </div>
       </section>
       <section class="work-pane" :class="{ 'phone-off': settings.view !== 'decodes' }">
         <div class="decode-panes">
@@ -135,7 +153,13 @@ const pick = (d) => conn.setFreq("rx", d.freq);
 .phone-tabs .nav-link.active { border-bottom-color: var(--rf-accent); }
 
 .app-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.wf-pane { flex: 1; min-height: 0; display: flex; }
+.wf-pane { flex: 1; min-height: 0; display: flex; position: relative; }
+.pane { position: absolute; inset: 0; display: flex; }
+.pane.hidden { visibility: hidden; pointer-events: none; }
+.pane-switch { position: absolute; top: 30px; right: 8px; z-index: 5; border: 1px solid var(--bs-border-color); border-radius: 999px;
+  overflow: hidden; background: rgba(11, 15, 20, 0.85); }
+.pane-switch button { background: none; border: 0; padding: 2px 10px; font-size: 11.5px; font-weight: 600; color: var(--bs-secondary-color); }
+.pane-switch button.on { background: var(--rf-accent); color: #1a1200; }
 .work-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .decode-panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; }
 .decode-panes > :deep(* + *) { border-left: 1px solid var(--bs-border-color); }
