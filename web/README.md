@@ -46,10 +46,19 @@ npm run dev       # open the printed address (also reachable from a phone on the
 
 `src/lib/globe.js` draws who we hear (our decodes that carry a grid) and who hears us
 (PSKReporter's `heardby` from the server) as great-circle arcs on a globe, ported from the
-pskreporter-visualization-play page. The map outlines in `public/geo/` (coastlines, countries,
-states) came from that project as well, converted from its `dataLoaded(...)` script files to
-plain JSON; they look like Natural Earth data (public domain), but their source should be
-confirmed. Only the coarse coastline loads at first; the detailed layers load when you zoom in.
+pskreporter-visualization-play page. The map outlines in `public/geo/` are
+[Natural Earth](https://www.naturalearthdata.com/) data (public domain), from the GeoJSON in
+[nvkelso/natural-earth-vector](https://github.com/nvkelso/natural-earth-vector), simplified in
+that project and converted here to plain JSON:
+
+| File | Natural Earth source |
+|---|---|
+| `coastline.json` | `ne_110m_coastline` |
+| `coastline-50m.json` | `ne_50m_coastline` |
+| `countries-50m.json` | `ne_50m_admin_0_boundary_lines_land` |
+| `states-50m.json` | `ne_50m_admin_1_states_provinces_lines` |
+
+Only the coarse coastline loads at first; the detailed layers load when you zoom in.
 
 ## Without Node
 
