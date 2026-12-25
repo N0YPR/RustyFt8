@@ -4,7 +4,7 @@
 import { test, expect, litPixels } from "./fixtures.js";
 import { rowBins } from "../mock/sample.js";
 
-const SPAN = 1600 * 3.125; // the sample rows: 0..5000 Hz
+const SPAN = 3000; // the waterfall always shows 0..3000 Hz
 
 /** Stream rows until the test ends. */
 function stream(station) {
@@ -20,6 +20,26 @@ test("rows are drawn into the waterfall and spectrum", async ({ page, station })
   await expect.poll(() => litPixels(page, ".wf-water"), { timeout: 5000 }).toBeGreaterThan(1000);
   await expect.poll(() => litPixels(page, ".wf-spectrum"), { timeout: 5000 }).toBeGreaterThan(100);
   await expect.poll(() => litPixels(page, ".wf-scale")).toBeGreaterThan(50); // frequency labels
+});
+
+test("shows 0-3000 Hz with 1500 in the middle, at any width, whatever span the rows cover", async ({ page, station }) => {
+  // 1120 bins: 0-3500 Hz, as the server sends; 1600 bins: 0-5000 Hz.
+  for (const bins of [1120, 1600]) {
+    for (const width of [1280, 800]) {
+      await page.setViewportSize({ width, height: 800 });
+      station.row(rowBins(bins));
+      station.set({ rx: 1500, tx: 0 });
+      await expect(page.getByRole("button", { name: "TX 0 Hz; drag to move" })).toBeVisible();
+      await page.waitForTimeout(100); // let the resize settle
+      const wf = await page.locator(".wf").boundingBox();
+      const rx = await page.locator(".flag.rx").boundingBox();
+      const tx = await page.locator(".flag.tx").boundingBox();
+      expect(Math.abs(rx.x - wf.x - wf.width / 2)).toBeLessThan(2);           // 1500 Hz: the middle
+      expect(Math.abs(tx.x - wf.x)).toBeLessThan(2);                          // 0 Hz: the left edge
+      expect(rx.width / wf.width).toBeCloseTo(50 / 3000, 3);                  // a 50 Hz signal
+      expect(await page.locator(".wf-water").evaluate((c) => c.width)).toBe(960); // 3000 Hz of 3.125 Hz bins
+    }
+  }
 });
 
 test("RX and TX flags appear once the first row gives the frequency span", async ({ page, station }) => {

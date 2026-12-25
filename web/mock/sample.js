@@ -58,7 +58,7 @@ export function spots(now = Date.now() / 1000) {
  * 6.25 Hz apart, is going out (a pseudo-random sequence, not a real encoding); null sends a
  * steady tone at `txHz` (Tune).
  */
-export function txRowBins(txHz, tone, n = 1600, binHz = 3.125) {
+export function txRowBins(txHz, tone, n = 1120, binHz = 3.125) {
   const bins = new Uint8Array(n);
   for (let i = 0; i < n; i++) bins[i] = 8 + ((i * 7919) % 9);
   const i = Math.round((txHz + (tone ?? 0) * 6.25) / binHz);
@@ -70,8 +70,11 @@ export function txRowBins(txHz, tone, n = 1600, binHz = 3.125) {
   return bins;
 }
 
-/** A waterfall row of `n` bins with noise and the BAND signals (8 tones, 6.25 Hz apart). */
-export function rowBins(n = 1600, binHz = 3.125, seed = Math.random()) {
+/**
+ * A waterfall row of `n` bins with noise and the BAND signals (8 tones, 6.25 Hz apart). The
+ * default, 1120 bins of 3.125 Hz, is 0-3500 Hz, as the server sends.
+ */
+export function rowBins(n = 1120, binHz = 3.125, seed = Math.random()) {
   const bins = new Uint8Array(n);
   let x = Math.floor(seed * 2 ** 31) || 1;
   for (let i = 0; i < n; i++) {

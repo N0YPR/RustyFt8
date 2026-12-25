@@ -64,6 +64,10 @@ Three parts, IC-705 style: a frequency scale, the spectrum of the latest row, an
 waterfall. All three are drawn on canvases from the server's binary rows, about six a
 second.
 
+It always shows 0–3000 Hz, an SSB passband, so 1500 Hz is in the middle at any screen width.
+Rows from the server are cropped to that range; the server sends 0–3500 Hz.
+
+- [shows 0-3000 Hz with 1500 in the middle, at any width, whatever span the rows cover](tests/waterfall.spec.js#L25)
 - [rows are drawn into the waterfall and spectrum](tests/waterfall.spec.js#L18)
 
 **RX and TX flags.** A green RX band and a red TX band show the width of the signal at each
@@ -73,19 +77,19 @@ TX there, with the signal centred on the tap. Dragging a tab moves that flag: th
 frequency in Hz while dragging, and the UI sends updates as you drag (about eight a second), so
 the decoder and other phones follow along.
 
-- [RX and TX flags appear once the first row gives the frequency span](tests/waterfall.spec.js#L25)
-- [tapping the waterfall moves TX, centring the signal on the tap](tests/waterfall.spec.js#L38)
-- [dragging a flag moves it, following along while dragging](tests/waterfall.spec.js#L46)
+- [RX and TX flags appear once the first row gives the frequency span](tests/waterfall.spec.js#L45)
+- [tapping the waterfall moves TX, centring the signal on the tap](tests/waterfall.spec.js#L58)
+- [dragging a flag moves it, following along while dragging](tests/waterfall.spec.js#L66)
 
 **Display settings** (the ⚙ button). Range and zero in dB, palette (Classic, Fire, Gray),
 smoothing, callsign labels (all, CQ only, none; all by default), and slot lines for FT8
 (15 s) or FT4 (7.5 s). They're remembered per device. Version 2 of the saved settings turned
 callsign labels back on for browsers that had saved the old "off" default.
 
-- [the settings panel opens and closes](tests/waterfall.spec.js#L66)
-- [display settings apply and are remembered on this device](tests/waterfall.spec.js#L76)
-- [callsign labels are on by default](tests/waterfall.spec.js#L93)
-- [labels saved as off before version 2 are turned back on](tests/waterfall.spec.js#L100)
+- [the settings panel opens and closes](tests/waterfall.spec.js#L86)
+- [display settings apply and are remembered on this device](tests/waterfall.spec.js#L96)
+- [callsign labels are on by default](tests/waterfall.spec.js#L113)
+- [labels saved as off before version 2 are turned back on](tests/waterfall.spec.js#L120)
 
 Not covered by an automated test yet: that the palette, range, smoothing and label settings
 change what's drawn. The tests check that the settings are stored and applied, not the pixels

@@ -13,6 +13,9 @@ import { slotSeconds, signalHz } from "./settings.js";
 
 const HISTORY_ROWS = 480;   // ~77 s at 6.25 rows/s: five FT8 slots
 const CUSHION = 0.35;       // seconds of network jitter absorbed before drawing a row
+// What the waterfall shows, Hz: an SSB passband, so 1500 Hz is always in the middle whatever
+// the screen width. Rows from the server are cropped to it (the server sends 0-3500 Hz).
+export const VIEW_HZ = [0, 3000];
 
 const PALETTES = {
   classic: [[0, 0, 0, 0], [0.15, 0, 0, 45], [0.4, 0, 50, 170], [0.6, 0, 170, 220], [0.75, 240, 240, 0], [0.9, 255, 90, 0], [1, 255, 255, 255]],
@@ -34,6 +37,16 @@ function buildLut(name) {
     lut[i] = le ? (255 << 24) | (b << 16) | (g << 8) | r : (r << 24) | (g << 16) | (b << 8) | 255;
   }
   return lut;
+}
+
+/** The part of a row inside VIEW_HZ (null if none of it is). */
+function crop(row) {
+  const { startHz: start, binHz: bin, bins } = row;
+  const i0 = Math.max(0, Math.ceil((VIEW_HZ[0] - start) / bin - 1e-6));
+  const i1 = Math.min(bins.length, Math.floor((VIEW_HZ[1] - start) / bin + 1e-6));
+  if (i1 <= i0) return null;
+  if (i0 === 0 && i1 === bins.length) return row;
+  return { ...row, startHz: start + i0 * bin, bins: bins.subarray(i0, i1) };
 }
 
 export const utc = (t) => new Date(t * 1000).toISOString().substring(11, 19);
@@ -95,6 +108,8 @@ export class WaterfallRenderer {
 
   /** A waterfall row from the connection; drawn when its time comes. */
   push(row) {
+    row = crop(row);
+    if (!row) return;
     this.setGeometry(row.bins.length, row.startHz, row.binHz);
     const lat = performance.now() / 1000 - row.time;
     this.minLat = this.minLat === null ? lat : Math.min(this.minLat, lat);
