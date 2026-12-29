@@ -14,7 +14,7 @@
 //! }
 //! ```
 
-use crate::clock::{ClockAdjustment, ClockMode, ClockTracker, GpsMonitor};
+use crate::clock::{ClockAdjustment, ClockMode, ClockTracker, GpsMonitor, SharedOffset};
 use crate::ft8::decode::{Decoded, Decoder, Params, SlotState, EARLY_SAMPLES, FINAL_SAMPLES};
 use crate::ft8::modulate::{NMAX, SAMPLE_RATE};
 use std::collections::VecDeque;
@@ -70,6 +70,8 @@ pub struct StreamDecoder {
     params: Params,
     active: Option<Active>,
     clock: ClockTracker,
+    /// The tracker's offset, published for other threads after every `push`.
+    shared: SharedOffset,
     gps: Option<GpsMonitor>,
     adjustments: Vec<ClockAdjustment>,
     /// Raw audio and the uncorrected time of its first sample (audio clock mode only).
@@ -86,6 +88,7 @@ impl StreamDecoder {
             params,
             active: None,
             clock: ClockTracker::default(),
+            shared: SharedOffset::default(),
             gps: None,
             adjustments: Vec::new(),
             ring: VecDeque::new(),
@@ -99,6 +102,14 @@ impl StreamDecoder {
     /// get the UTC used for slot boundaries, so `SlotEvent::slot_start` is corrected UTC.
     pub fn clock(&self) -> &ClockTracker {
         &self.clock
+    }
+
+    /// The clock correction this decoder keeps, for other threads: everything that must agree
+    /// with the decoder on where the slots are (transmitting above all) reads its time from
+    /// this. Updated after every [`push`](Self::push), so a correction applies to transmissions
+    /// from the next tick on.
+    pub fn shared_offset(&self) -> SharedOffset {
+        self.shared.clone()
     }
 
     /// Mutable access to the clock tracker (to set the offset or mode by hand).
@@ -171,6 +182,7 @@ impl StreamDecoder {
             }
             done += take;
         }
+        self.shared.set(self.clock.offset());
         events
     }
 

@@ -54,9 +54,11 @@ fn run(sd: &mut StreamDecoder, slots: u64, err: f64) -> Vec<usize> {
 fn decode_mode_pulls_in_a_near_miss() {
     let mut sd = StreamDecoder::new(Params::default());
     sd.set_clock_mode(ClockMode::Decodes);
+    let shared = sd.shared_offset(); // taken before any correction, as the transmitter does
     let per_slot = run(&mut sd, 4, 0.8); // clock 0.8 s fast
     let off = sd.clock().offset();
     assert!((off + 0.8).abs() < 0.12, "offset {off:.3}, want -0.8");
+    assert_eq!(shared.get(), off, "other threads see the decoder's correction");
     let adj = sd.take_adjustments();
     assert!(!adj.is_empty() && adj[0].source == ClockMode::Decodes);
     // The stream starts 0.8 s into "slot 0" by its own clock, so that slot is skipped as a late
@@ -103,6 +105,7 @@ fn gps_mode_follows_gpsd_pps() {
         }
     });
     let mut sd = StreamDecoder::new(Params::default());
+    let clock = sd.shared_offset().clock();
     sd.attach_gps(GpsMonitor::spawn(GpsSource::Gpsd(addr), GpsConfig::default()));
     let silence = vec![0f32; 1200];
     for _ in 0..60 {
@@ -114,6 +117,9 @@ fn gps_mode_follows_gpsd_pps() {
     }
     assert!((sd.clock().offset() + 1.25).abs() < 0.01, "offset {}", sd.clock().offset());
     assert!(sd.take_adjustments().iter().any(|a| a.source == ClockMode::Gps));
+    // A clock handed out earlier (to the transmitter, say) now reads GPS time.
+    let behind = rustyft8::clock::system_now() - clock();
+    assert!((behind - 1.25).abs() < 0.02, "shared clock is {behind:.3} s behind the system clock, want 1.25");
 }
 
 #[test]
@@ -124,5 +130,6 @@ fn default_stream_uses_the_system_clock_untouched() {
     // Even a stream whose clock is 5 s off must not be "corrected" unless the user opts in.
     run(&mut sd, 3, 5.0);
     assert_eq!(sd.clock().offset(), 0.0);
+    assert_eq!(sd.shared_offset().get(), 0.0);
     assert!(sd.take_adjustments().is_empty());
 }

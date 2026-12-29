@@ -618,12 +618,21 @@ fn stopping() -> bool {
 /// Identity: `--call`/`--grid` when given, else what the UI last saved (~/.rustyft8/station.json).
 /// `fixed_dial` is the frequency a network receiver was tuned to (Hz), reported read-only
 /// when there is no rig control.
-fn start_station(t: TxOpts, server: &rustyft8_server::web::WebServer, fixed_dial: Option<f64>) -> rustyft8_server::station::Station {
+///
+/// `clock` is corrected UTC from the decoder's clock tracker: the QSO engine and the
+/// transmitter keep time by it, so we transmit in the same slots we decode in, whatever the
+/// system clock says.
+fn start_station(
+    t: TxOpts,
+    server: &rustyft8_server::web::WebServer,
+    fixed_dial: Option<f64>,
+    clock: &rustyft8::clock::SharedOffset,
+) -> rustyft8_server::station::Station {
     use rustyft8_server::audio::{soundcard::SoundCardSink, AudioSink, WavSink};
     use rustyft8_server::qso::QsoConfig;
     use rustyft8_server::rig::PttMode;
     use rustyft8_server::station::{load_identity, Station};
-    use rustyft8_server::tx::{system_time, Ptt, TxConfig, TxRunner, TxScheduler, Vox};
+    use rustyft8_server::tx::{Ptt, TxConfig, TxRunner, TxScheduler, Vox};
 
     let die = |m: String| -> ! {
         eprintln!("{m}");
@@ -651,7 +660,7 @@ fn start_station(t: TxOpts, server: &rustyft8_server::web::WebServer, fixed_dial
     let grid = if t.grid.is_empty() { saved.map(|s| s.1).unwrap_or_default() } else { t.grid.clone() };
     let cfg = QsoConfig { my_call: call, my_grid: grid, hold_tx_freq: t.hold_tx, ..QsoConfig::default() };
     let w = server.clone();
-    let station = Station::new(cfg, move |ev| w.station_event(&ev), system_time).unwrap_or_else(|e| die(e));
+    let station = Station::new(cfg, move |ev| w.station_event(&ev), clock.clock()).unwrap_or_else(|e| die(e));
     if let Some(f) = &saved_file {
         station.save_identity_to(f);
     }
@@ -680,7 +689,7 @@ fn start_station(t: TxOpts, server: &rustyft8_server::web::WebServer, fixed_dial
         };
         eprintln!("transmit: {}; PTT: {}", sink.describe(), ptt.describe());
         let sched = TxScheduler::new(TxConfig { level: t.level, ..TxConfig::default() }, station.source(), sink, ptt);
-        station.attach_runner(TxRunner::spawn(sched, system_time));
+        station.attach_runner(TxRunner::spawn(sched, clock.clock()));
     }
     station
 }
@@ -868,6 +877,21 @@ fn listen(
         }
     };
 
+    // The decoder keeps the clock correction (--clock); the QSO engine, the transmitter and the
+    // waterfall all read time from it, never from the system clock directly. FT4 has no
+    // streaming decoder yet, so there the correction stays 0.
+    let mut sd = StreamDecoder::new(Params { depth, ..Params::default() });
+    sd.set_clock_mode(match clock {
+        "decodes" => ClockMode::Decodes,
+        "audio" => ClockMode::Audio,
+        "system" => ClockMode::System,
+        other => {
+            eprintln!("--clock must be system, decodes or audio (got {other})");
+            std::process::exit(2);
+        }
+    });
+    let utc = sd.shared_offset();
+
     eprintln!("listening: {}", src.describe());
     eprintln!("mode: {}  depth: {}  clock: {}", if ft4 { "FT4" } else { "FT8" }, depth, clock);
     let web = WebTap::start(opts.web);
@@ -885,7 +909,7 @@ fn listen(
         }
         Some(w) => {
             let fixed_dial = matches!(source, "openwebrx" | "kiwisdr").then_some(freq * 1000.0);
-            Some(start_station(opts.tx, &w.server, fixed_dial))
+            Some(start_station(opts.tx, &w.server, fixed_dial, &utc))
         }
     };
     // PSKReporter: who heard us (every 5 minutes, once a callsign is set), and - only when
@@ -926,26 +950,15 @@ fn listen(
 
     if ft4 {
         let enricher = web.as_ref().map(|_| make_enricher(&opts.grid, opts.cty.as_deref()));
-        run_listen(src.as_mut(), seconds, web, ft4_decoder(depth, enricher));
+        run_listen(src.as_mut(), seconds, web, utc, ft4_decoder(depth, enricher));
         return;
     }
-
-    let mut sd = StreamDecoder::new(Params { depth, ..Params::default() });
-    sd.set_clock_mode(match clock {
-        "decodes" => ClockMode::Decodes,
-        "audio" => ClockMode::Audio,
-        "system" => ClockMode::System,
-        other => {
-            eprintln!("--clock must be system, decodes or audio (got {other})");
-            std::process::exit(2);
-        }
-    });
 
     let st = station.clone();
     let mut enricher = web.as_ref().map(|_| {
         make_enricher(station.as_ref().map(|s| s.my_grid()).as_deref().unwrap_or(&opts.grid), opts.cty.as_deref())
     });
-    run_listen(src.as_mut(), seconds, web, move |c, server| {
+    run_listen(src.as_mut(), seconds, web, utc, move |c, server| {
         if let Some(st) = &st {
             // The QSO steers the decoder as in WSJT-X: own and DX calls for a-priori decoding,
             // candidates near RX tried first, AP limited to near RX/TX.
@@ -1031,11 +1044,12 @@ use rustyft8_server::audio::AudioChunk;
 use rustyft8_server::web::{DecodeStage, WebDecode, WebServer};
 
 /// Read audio until the source ends (or `seconds` pass), feeding the waterfall as each chunk
-/// arrives and handing the chunk to `decode` on a thread of its own.
+/// arrives and handing the chunk to `decode` on a thread of its own. The waterfall's rows are
+/// stamped in corrected UTC (`utc`), so its slot lines match the decoder's slots.
 ///
 /// The split matters for the web UI: a decoder pass holds its thread for up to a second at
 /// each slot mark, and on one thread the waterfall stalled for that long and then burst.
-fn run_listen<F>(src: &mut dyn AudioSource, seconds: u64, mut web: Option<WebTap>, mut decode: F)
+fn run_listen<F>(src: &mut dyn AudioSource, seconds: u64, mut web: Option<WebTap>, utc: rustyft8::clock::SharedOffset, mut decode: F)
 where
     F: FnMut(AudioChunk, Option<&WebServer>) + Send + 'static,
 {
@@ -1059,7 +1073,7 @@ where
             Ok(Some(c)) if c.samples.is_empty() => {}
             Ok(Some(c)) => {
                 if let Some(w) = web.as_mut() {
-                    w.push(&c.samples, c.time);
+                    w.push(&c.samples, utc.system_to_utc(c.time));
                 }
                 if tx.send(c).is_err() {
                     break; // the decoder thread died; its panic is reported below
