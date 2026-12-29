@@ -114,16 +114,19 @@ Protocol details, the Rust API for each source, and the current verification sta
 
 ### In a browser
 
-Add `--web` to any `listen` command and open the printed address on a phone on the same network:
+`rustyft8 server` takes the same source options as `listen`, runs the whole station, and serves
+it on port 8080. Open the printed address on a phone on the same network:
 
 ```sh
-rustyft8 listen --source openwebrx --host some-receiver.example.org --freq 7074 --web 0.0.0.0:8080
+rustyft8 server --source openwebrx --host some-receiver.example.org --freq 7074
 ```
 
 On a tablet it shows everything on one screen: a spectrum and waterfall across the top, then
 WSJT-X's two decode panes (Band Activity and Rx Frequency), a space for the QSO, and the RX/TX
 controls. On a phone you switch between the decodes and the waterfall. Tap the waterfall to move
-TX there, drag the green RX or red TX flag to move either, or tap a decode to move RX to it. It is an early, barebones UI: the QSO engine is not connected yet.
+TX there, drag the green RX or red TX flag to move either, or tap a decode to move RX to it. Double-tap a decode to answer it, or press Call CQ, and the
+QSO runs to the log by itself. Every feature, and the browser test that covers it, is listed in
+[`web/FEATURES.md`](web/FEATURES.md).
 The UI is in [`web/`](web) (Vue and Bootstrap, built with Vite); `cargo build` builds it with npm
 when Node is installed and embeds it in the binary.
 

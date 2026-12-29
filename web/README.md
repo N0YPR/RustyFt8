@@ -4,7 +4,7 @@
 # RustyFT8 web UI
 
 The browser UI: Vue 3 and Bootstrap 5, built with Vite. It is served by the RustyFT8 server
-itself (`rustyft8 listen --web ...`), which also carries the websocket it talks to; the protocol
+itself (`rustyft8 server ...`), which also carries the websocket it talks to; the protocol
 is documented in [`crates/rustyft8-server/src/web.rs`](../crates/rustyft8-server/src/web.rs).
 
 Nothing here runs on the radio end: `npm run build` produces static files in `dist/`, and the
@@ -15,8 +15,8 @@ only network is the hotspot the radio end provides.
 ## Developing
 
 ```sh
-# terminal 1: a server with live decodes (any listen source works)
-cargo run --release -p rustyft8-cli -- listen --source openwebrx --host <receiver> --freq 7074 --web 127.0.0.1:8080
+# terminal 1: a server with live decodes (any --source works)
+cargo run --release -p rustyft8-cli -- server --source openwebrx --host <receiver> --freq 7074 --web 127.0.0.1:8080
 
 # terminal 2: the UI with instant reload; /ws is passed through to the server above
 cd web

@@ -4,7 +4,7 @@ import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 
 // `npm run dev` serves the UI with instant reload and passes the websocket through to a
-// running `rustyft8 listen --web` (RUSTYFT8_SERVER, default 127.0.0.1:8080).
+// running `rustyft8 server` (RUSTYFT8_SERVER, default 127.0.0.1:8080).
 // `npm run build` writes dist/, which the server crate's build.rs embeds in the binary.
 const server = process.env.RUSTYFT8_SERVER || "127.0.0.1:8080";
 
