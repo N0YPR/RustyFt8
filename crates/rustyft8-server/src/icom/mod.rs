@@ -132,7 +132,8 @@ impl Icom {
         let s = next_inner();
         control.send_data(|ids| wire::token(ids, s, &token, TokenOp::Renew))?;
 
-        // The radio describes itself and confirms the token, in either order.
+        // The radio describes itself and confirms the token, in either order. A server with
+        // several radios lists them all; we take the first.
         let (mut caps, mut renewed) = (None, false);
         wait(&ctl_rx, cfg.timeout, "the radio's description", |p| {
             if let Some(c) = wire::parse_capabilities(p) {
@@ -141,7 +142,12 @@ impl Icom {
             renewed |= wire::is_token_renewed(p);
             (caps.is_some() && renewed).then_some(())
         })?;
-        let caps = caps.unwrap();
+        let mut radios = caps.unwrap();
+        if radios.len() > 1 {
+            let names: Vec<_> = radios.iter().map(|r| r.name.as_str()).collect();
+            eprintln!("icom: the server offers {}; using the first", names.join(", "));
+        }
+        let caps = radios.remove(0);
 
         // Ask for CI-V and audio.
         let request = wire::StreamRequest { user: cfg.user.clone(), civ_port: cfg.port + 1, audio_port: cfg.port + 2, tx_buffer_ms: cfg.tx_buffer_ms };
@@ -155,6 +161,9 @@ impl Icom {
         let (audio_link, audio_rx) = Link::connect("audio", at(cfg.port + 2), cfg.timeout, false)?;
         let rig = IcomRig::start(civ.clone(), civ_rx, caps.civ_address, name.clone());
         rig.open().map_err(|e| IcomError::Network(e.to_string()))?;
+        // Read the dial once: it tells us how the radio writes frequencies (the IC-905 uses six
+        // bytes), which setting it must match.
+        let _ = crate::rig::RigControl::dial(&mut rig.clone());
 
         let session = Arc::new(Session {
             name,

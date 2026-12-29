@@ -64,10 +64,11 @@ pub fn frames(bytes: &[u8]) -> Vec<Frame> {
     out
 }
 
-/// A frequency as CI-V carries it: binary-coded decimal, least significant byte first, two
-/// digits a byte. Five bytes reach 9.99 GHz in 1 Hz steps.
-pub fn freq_to_bcd(hz: u64) -> [u8; 5] {
-    let mut out = [0u8; 5];
+/// A frequency as CI-V carries it, in `len` bytes: binary-coded decimal, least significant
+/// byte first, two digits a byte. Five bytes reach 9.99 GHz in 1 Hz steps; radios that go
+/// higher (the IC-905) use six.
+pub fn freq_to_bcd_len(hz: u64, len: usize) -> Vec<u8> {
+    let mut out = vec![0u8; len];
     let mut v = hz;
     for b in &mut out {
         let lo = (v % 10) as u8;
@@ -90,6 +91,12 @@ pub fn bcd_to_freq(b: &[u8]) -> Option<u64> {
         hz = hz * 100 + (hi * 10 + lo) as u64;
     }
     Some(hz)
+}
+
+/// Bytes to set `hz` in, for a radio seen writing frequencies in `seen` bytes: what it uses,
+/// and six whenever five cannot hold the frequency.
+fn set_len(hz: u64, seen: usize) -> usize {
+    if hz >= 10_000_000_000 { seen.max(6) } else { seen.clamp(5, 6) }
 }
 
 /// Commands used here.
@@ -128,6 +135,8 @@ struct Shared {
     waiting: Mutex<Option<Waiting>>,
     /// The dial as last announced or read, Hz.
     dial: Mutex<Option<f64>>,
+    /// How many bytes the radio writes a frequency in (5, or 6 on the IC-905).
+    freq_len: Mutex<usize>,
     keyed: Mutex<bool>,
 }
 
@@ -141,6 +150,7 @@ impl IcomRig {
             busy: Mutex::new(1),
             waiting: Mutex::new(None),
             dial: Mutex::new(None),
+            freq_len: Mutex::new(5),
             keyed: Mutex::new(false),
         });
         let s = shared.clone();
@@ -233,6 +243,7 @@ impl Shared {
         if f.to == 0x00 && f.body[0] == cmd::FREQ_CHANGED {
             if let Some(hz) = bcd_to_freq(&f.body[1..]) {
                 *self.dial.lock().unwrap() = Some(hz as f64);
+                *self.freq_len.lock().unwrap() = f.body.len() - 1;
             }
             return;
         }
@@ -258,12 +269,14 @@ impl RigControl for IcomRig {
         let data = self.command(&[cmd::READ_FREQ], &[cmd::READ_FREQ])?;
         let hz = bcd_to_freq(&data).ok_or_else(|| RigError::Radio(format!("frequency {data:02X?}")))? as f64;
         *self.shared.dial.lock().unwrap() = Some(hz);
+        *self.shared.freq_len.lock().unwrap() = data.len();
         Ok(hz)
     }
 
     fn set_dial(&mut self, hz: f64) -> Result<(), RigError> {
+        let hz_int = hz.round().max(0.0) as u64;
         let mut c = vec![cmd::SET_FREQ];
-        c.extend_from_slice(&freq_to_bcd(hz.round().max(0.0) as u64));
+        c.extend_from_slice(&freq_to_bcd_len(hz_int, set_len(hz_int, *self.shared.freq_len.lock().unwrap())));
         self.setting(&c)?;
         *self.shared.dial.lock().unwrap() = Some(hz);
         Ok(())
@@ -295,14 +308,24 @@ mod tests {
 
     #[test]
     fn frequencies_in_bcd() {
-        assert_eq!(freq_to_bcd(14_074_000), [0x00, 0x40, 0x07, 0x14, 0x00]);
-        assert_eq!(freq_to_bcd(7_074_123), [0x23, 0x41, 0x07, 0x07, 0x00]);
+        assert_eq!(freq_to_bcd_len(14_074_000, 5), vec![0x00, 0x40, 0x07, 0x14, 0x00]);
+        assert_eq!(freq_to_bcd_len(7_074_123, 5), vec![0x23, 0x41, 0x07, 0x07, 0x00]);
         assert_eq!(bcd_to_freq(&[0x00, 0x40, 0x07, 0x14, 0x00]), Some(14_074_000));
         assert_eq!(bcd_to_freq(&[0x00, 0x00, 0x00, 0x00, 0x05, 0x01]), Some(10_500_000_000), "six bytes, as the IC-905 sends");
         assert_eq!(bcd_to_freq(&[0x0a]), None);
+        assert_eq!(freq_to_bcd_len(10_368_100_000, 6), vec![0x00, 0x00, 0x10, 0x68, 0x03, 0x01]);
+        assert_eq!(bcd_to_freq(&freq_to_bcd_len(24_048_100_000, 6)), Some(24_048_100_000));
         for hz in [0u64, 1, 135_700, 50_313_000, 432_065_000, 9_999_999_999] {
-            assert_eq!(bcd_to_freq(&freq_to_bcd(hz)), Some(hz));
+            assert_eq!(bcd_to_freq(&freq_to_bcd_len(hz, 5)), Some(hz));
         }
+    }
+
+    #[test]
+    fn frequencies_are_set_in_the_radios_own_length() {
+        assert_eq!(set_len(14_074_000, 5), 5);
+        assert_eq!(set_len(14_074_000, 6), 6, "an IC-905 writes six bytes on every band");
+        assert_eq!(set_len(10_368_100_000, 5), 6, "five bytes cannot hold 10 GHz");
+        assert_eq!(set_len(144_174_000, 0), 5, "nothing seen yet");
     }
 
     #[test]

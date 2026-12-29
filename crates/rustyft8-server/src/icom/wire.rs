@@ -263,7 +263,9 @@ pub fn is_token_renewed(p: &[u8]) -> bool {
     p.len() == 0x40 && Header::parse(p).is_some_and(|h| h.kind == kind::DATA) && p[20] == 0x02 && p[21] == TokenOp::Renew as u8
 }
 
-/// What the radio says about itself after the login (168 bytes, with one radio).
+/// What the radio says about itself after the login: a 66-byte header with the number of
+/// radios at 64..66 (big-endian), then 102 bytes for each. A radio describes only itself; a
+/// server on a PC (Icom's Remote Utility, wfview) can list several.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     /// Identifies the radio in the stream request.
@@ -274,11 +276,22 @@ pub struct Capabilities {
     pub civ_address: u8,
 }
 
-pub fn parse_capabilities(p: &[u8]) -> Option<Capabilities> {
-    if p.len() != 0xa8 || Header::parse(p)?.kind != kind::DATA {
+pub fn parse_capabilities(p: &[u8]) -> Option<Vec<Capabilities>> {
+    const HEAD: usize = 66;
+    const RADIO: usize = 102;
+    if p.len() < HEAD + RADIO || (p.len() - HEAD) % RADIO != 0 || Header::parse(p)?.kind != kind::DATA {
         return None;
     }
-    Some(Capabilities { guid: p[66..82].try_into().unwrap(), name: c_string(&p[82..114]), civ_address: p[148] })
+    let n = u16::from_be_bytes([p[64], p[65]]) as usize;
+    if n == 0 || n != (p.len() - HEAD) / RADIO {
+        return None;
+    }
+    Some(
+        p[HEAD..]
+            .chunks_exact(RADIO)
+            .map(|r| Capabilities { guid: r[0..16].try_into().unwrap(), name: c_string(&r[16..48]), civ_address: r[82] })
+            .collect(),
+    )
 }
 
 /// The audio format asked for: 16-bit little-endian PCM, mono.
@@ -515,12 +528,30 @@ mod tests {
         p[82..88].copy_from_slice(b"IC-705");
         p[114..125].copy_from_slice(b"ICOM_VAUDIO");
         p[148] = 0xa4;
+        p[65] = 1;
         p
     }
 
     #[test]
+    fn a_server_can_list_several_radios() {
+        let mut p = caps_packet();
+        let mut second = vec![0u8; 102];
+        second[16..23].copy_from_slice(b"IC-9700");
+        second[82] = 0xa2;
+        p.extend_from_slice(&second);
+        let len = p.len() as u32;
+        p[0..4].copy_from_slice(&len.to_le_bytes());
+        p[65] = 2;
+        let radios = parse_capabilities(&p).unwrap();
+        assert_eq!(radios.iter().map(|r| (r.name.as_str(), r.civ_address)).collect::<Vec<_>>(), [("IC-705", 0xa4), ("IC-9700", 0xa2)]);
+        p[65] = 3;
+        assert_eq!(parse_capabilities(&p), None, "the count must match the entries");
+        assert_eq!(parse_capabilities(&p[..100]), None);
+    }
+
+    #[test]
     fn capabilities_and_the_stream_request() {
-        let caps = parse_capabilities(&caps_packet()).unwrap();
+        let caps = parse_capabilities(&caps_packet()).unwrap().remove(0);
         assert_eq!((caps.name.as_str(), caps.civ_address, caps.guid[0], caps.guid[15]), ("IC-705", 0xa4, 1, 16));
         let req = StreamRequest { user: "admin".into(), civ_port: 50002, audio_port: 50003, tx_buffer_ms: 300 };
         let p = stream_request(IDS, 3, &[9; 6], &caps, &req);

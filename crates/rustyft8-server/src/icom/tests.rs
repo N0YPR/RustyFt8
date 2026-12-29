@@ -30,7 +30,20 @@ struct Seen {
     tx_nonzero: bool,
     goodbyes: u32,
     retransmitted: Option<Vec<u8>>,
+    /// Length of the frequency in the last set-frequency command.
+    set_freq_len: usize,
 }
+
+/// What the fake radio pretends to be.
+#[derive(Clone, Copy)]
+struct Model {
+    /// Radios listed in the description (a PC server can list several).
+    radios: usize,
+    /// Bytes a frequency is written in (6 on an IC-905).
+    freq_len: usize,
+}
+
+const IC705: Model = Model { radios: 1, freq_len: 5 };
 
 struct FakeRadio {
     port: u16,
@@ -40,6 +53,10 @@ struct FakeRadio {
 
 impl FakeRadio {
     fn start() -> FakeRadio {
+        FakeRadio::start_as(IC705)
+    }
+
+    fn start_as(model: Model) -> FakeRadio {
         // Three consecutive free ports.
         let (port, socks) = loop {
             let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -57,7 +74,7 @@ impl FakeRadio {
         let stop = Arc::new(AtomicBool::new(false));
         for (i, sock) in socks.into_iter().enumerate() {
             let (seen, stop) = (seen.clone(), stop.clone());
-            std::thread::spawn(move || Port::new(sock, i, seen, stop).run());
+            std::thread::spawn(move || Port::new(sock, i, seen, stop, model).run());
         }
         FakeRadio { port, seen, stop }
     }
@@ -91,12 +108,13 @@ struct Port {
     peer: Option<std::net::SocketAddr>,
     seq: AtomicU16,
     sent_caps: bool,
+    model: Model,
 }
 
 impl Port {
-    fn new(sock: UdpSocket, which: usize, seen: Arc<Mutex<Seen>>, stop: Arc<AtomicBool>) -> Port {
+    fn new(sock: UdpSocket, which: usize, seen: Arc<Mutex<Seen>>, stop: Arc<AtomicBool>, model: Model) -> Port {
         sock.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
-        Port { sock, which, seen, stop, ids: Ids { local: 0x1000 + which as u32, remote: 0 }, peer: None, seq: AtomicU16::new(1), sent_caps: false }
+        Port { sock, which, seen, stop, ids: Ids { local: 0x1000 + which as u32, remote: 0 }, peer: None, seq: AtomicU16::new(1), sent_caps: false, model }
     }
 
     fn send(&self, p: &[u8]) {
@@ -187,10 +205,15 @@ impl Port {
                 self.send_data(r);
                 if !self.sent_caps {
                     self.sent_caps = true;
-                    let mut c = wire::packet(0xa8, kind::DATA, 0, self.ids);
-                    c[66..82].copy_from_slice(&[7; 16]);
-                    c[82..88].copy_from_slice(b"IC-705");
-                    c[148] = RADIO_CIV;
+                    let n = self.model.radios;
+                    let mut c = wire::packet(66 + 102 * n, kind::DATA, 0, self.ids);
+                    c[64..66].copy_from_slice(&(n as u16).to_be_bytes());
+                    for i in 0..n {
+                        let r = &mut c[66 + 102 * i..66 + 102 * (i + 1)];
+                        r[0..16].copy_from_slice(&[7 + i as u8; 16]);
+                        r[16..22].copy_from_slice(if i == 0 { b"IC-705" } else { b"IC-OTH" });
+                        r[82] = RADIO_CIV + i as u8;
+                    }
                     self.send_data(c);
                 }
             }
@@ -241,11 +264,14 @@ impl Port {
             let reply = match f.body.as_slice() {
                 [0x03] => {
                     let mut b = vec![0x03];
-                    b.extend_from_slice(&civ::freq_to_bcd(self.seen.lock().unwrap().dial));
+                    b.extend_from_slice(&civ::freq_to_bcd_len(self.seen.lock().unwrap().dial, self.model.freq_len));
                     answer(&b)
                 }
                 [0x05, bcd @ ..] => {
-                    self.seen.lock().unwrap().dial = civ::bcd_to_freq(bcd).unwrap();
+                    let mut s = self.seen.lock().unwrap();
+                    s.dial = civ::bcd_to_freq(bcd).unwrap();
+                    s.set_freq_len = bcd.len();
+                    drop(s);
                     answer(&[0xfb])
                 }
                 [0x1c, 0x00, on] => {
@@ -321,6 +347,31 @@ fn a_whole_session_with_a_fake_radio() {
     assert!(s.ptt_ever && !s.ptt, "left keyed");
     assert!(s.civ_closed && s.removed);
     assert!(s.goodbyes >= 3, "goodbye on every link: {}", s.goodbyes);
+}
+
+#[test]
+fn a_server_with_several_radios_and_six_byte_frequencies() {
+    // As an IC-905 behind a PC server listing two radios would look: the first is used, and
+    // frequencies are set in the six bytes the radio itself writes them in.
+    let radio = FakeRadio::start_as(Model { radios: 2, freq_len: 6 });
+    let icom = Icom::connect(&radio.config(PASSWORD)).expect("connect");
+    assert_eq!(icom.name(), "IC-705", "the first radio listed");
+    let mut rig = icom.rig();
+    rig.set_dial(144_174_000.0).unwrap();
+    assert_eq!(radio.seen.lock().unwrap().set_freq_len, 6, "six bytes on every band once the radio has used six");
+    rig.set_dial(10_368_100_000.0).unwrap();
+    assert_eq!(rig.dial().unwrap(), 10_368_100_000.0);
+}
+
+#[test]
+fn ten_ghz_needs_six_bytes_even_on_a_five_byte_radio() {
+    let radio = FakeRadio::start();
+    let icom = Icom::connect(&radio.config(PASSWORD)).expect("connect");
+    let mut rig = icom.rig();
+    rig.set_dial(7_074_000.0).unwrap();
+    assert_eq!(radio.seen.lock().unwrap().set_freq_len, 5);
+    rig.set_dial(10_368_100_000.0).unwrap();
+    assert_eq!(radio.seen.lock().unwrap().set_freq_len, 6);
 }
 
 #[test]

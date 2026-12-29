@@ -271,13 +271,26 @@ CI-V), unless `--tx-device`, `--tx-wav` or `--rigctld` say otherwise. Put the us
 password in `~/.rustyft8/server.toml` (`icom-user`, `icom-password`) rather than typing them, and
 keep that file private.
 
-On the radio (IC-705 menus; the others are similar):
+On the radio, three things: network control on, a network user (the name and password given
+above), and the data-mode audio input set to the network so what we send is what goes out. Then
+use a data mode (USB-D) for FT8. The menus, as best I know them (check your radio's manual):
 
-* **Set > WLAN Set**: connect it to your network (or let the Pi join the radio's own access
-  point), and turn **Remote Settings > Network Control** on.
-* **Network User1**: the user name and password given above.
-* **Set > Connectors > MOD Input > DATA MOD**: **WLAN**, so what we send is what goes out.
-* Use a data mode (USB-D) for FT8.
+| Radio | Network control and user | Transmit audio from the network |
+|---|---|---|
+| IC-705 | Set > WLAN Set > Remote Settings: Network Control ON, Network User1 | Set > Connectors > MOD Input > DATA MOD: **WLAN** |
+| IC-9700 | Set > Network: Network Control ON, Network User1 | Set > Connectors > MOD Input > DATA MOD: **LAN** |
+| IC-7610 | Set > Network: Network Control ON, Network User1 | Set > Connectors > MOD Input > DATA1 MOD: **LAN** (FT8 in USB-D1) |
+| IC-905 | Set > Network: Network Control ON, Network User1 | Set > Connectors > MOD Input > DATA MOD: **LAN** |
+
+The IC-705 can also be the access point the Pi joins, which suits the field. The IC-R8600 is a
+receiver: `listen`, or `server` without a callsign. Radios with no network port (IC-7300,
+IC-7100, IC-9100) can still be reached through a PC running Icom's RS-BA1 Remote Utility or
+wfview's server, which speak the same protocol; when such a server lists more than one radio,
+the first is used.
+
+Which radio it is, and its CI-V address, come from the radio itself when we log in, so nothing
+model-specific needs setting here. Frequencies are set in the form the radio itself uses: five
+bytes, or six on the IC-905, whose bands go past 10 GHz.
 
 How it works:
 
@@ -297,8 +310,11 @@ How it works:
   new frequency (someone turned the knob) are followed too.
 
 Tested against a fake radio that speaks the protocol (`src/icom/tests.rs`): logging in, a wrong
-password, audio both ways, CI-V commands, a packet asked for again, and a clean logout. Not yet
-against a real radio.
+password, audio both ways, CI-V commands, a packet asked for again, a clean logout, a server
+listing two radios, and six-byte frequencies. Not yet against a real radio.
+
+Not yet checked on the dual-receiver radios (IC-9700, IC-7610): dial commands go to the selected
+receiver, and the mono audio asked for should be the main one.
 
 ## `enrich` - who sent a decode, and where they are
 
