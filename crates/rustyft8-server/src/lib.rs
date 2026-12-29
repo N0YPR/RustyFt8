@@ -7,11 +7,27 @@
 //! the WSJT-X-verified code stays free of application concerns, async runtimes and wire
 //! formats.
 //!
-//! * [`audio`] - getting audio from a radio (sound card, file, later a network stream).
+//! * [`audio`] - audio from the radio (sound card, file, network receivers) and back to it.
 //! * [`qso`] - QSO automation: turns decodes into the next message to transmit.
+//! * [`waterfall`] - spectrum rows for a waterfall display.
+//! * `web` - the HTTP/websocket interface a browser UI talks to (feature `web`, experimental).
+//! * [`tx`] - transmitting: encoding, PTT and slot timing.
+//! * [`rig`] - radio control: PTT, frequency and mode via Hamlib's `rigctld`.
+//! * [`enrich`] - who sent each decode, where they are, how far: grid, distance, country, state.
+//! * `pskreporter` - who heard us, and uploading what we hear (feature `pskreporter`).
+//! * [`station`] - what the operator controls: Enable TX, raw transmissions and the QSO engine.
 //!
 //! Unlike the decoder, nothing here is verified against WSJT-X: its sequencing lives in GUI
 //! code that cannot be run headlessly. This crate is covered by scenario tests instead.
 
 pub mod audio;
 pub mod qso;
+pub mod waterfall;
+#[cfg(feature = "web")]
+pub mod web;
+pub mod tx;
+pub mod rig;
+pub mod station;
+pub mod enrich;
+#[cfg(feature = "pskreporter")]
+pub mod pskreporter;

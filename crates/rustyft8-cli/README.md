@@ -47,8 +47,9 @@ Output columns: `SNR  DT  freq ~ message [aN]` where `aN` marks an a-priori deco
 | `tones "MESSAGE"` | print the 79 channel tones |
 | `clock-gps --gpsd ... \| --nmea ...` | show the offset a GPS receiver reports |
 | `clock-audio file.wav` | estimate a recording's clock error from its audio alone |
-| `devices` | list the sound-card inputs `listen` can use |
+| `devices` | list the sound-card inputs and outputs |
 | `listen` | decode continuously from a live source, printing each decode as it is found |
+| `server` | run the station: decode from a source and serve the web UI (waterfall, QSOs, transmitting) |
 
 ## Listening live
 
@@ -67,6 +68,10 @@ rustyft8 listen --source kiwisdr --host example.proxy.kiwisdr.com --freq 7074
 Output is `SNR  DT  Hz ~ message`, with a trailing `a` for an a-priori decode or `r` for one
 from the optional rescue pass. Decodes go to stdout and status to stderr, so redirecting stdout
 keeps just the decodes. It runs until interrupted; `--seconds N` stops on its own.
+
+`server` takes the same source options and runs the whole station behind a web UI, reading any
+of its options from `~/.rustyft8/server.toml` ([example](server.example.toml)); see
+[`rustyft8-server`](../rustyft8-server/README.md#waterfall-and-web---the-browser-ui-experimental).
 
 Useful flags: `--ft4` for FT4, `-d 1..3` for decoding depth, `--channel right|mono` for a
 stereo sound card, and `--clock decodes|audio` when the system clock cannot be trusted (see the

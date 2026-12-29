@@ -5,6 +5,9 @@
 //! Everything the decoders need is mono 12 kHz `f32` scaled like 16-bit samples, timestamped
 //! with the system time of the first sample in each chunk. An [`AudioSource`] produces exactly
 //! that, whatever it is reading from.
+//!
+//! The other direction, transmit audio, goes to an [`AudioSink`]: mono 12 kHz at full scale
+//! +-1.0, played to a sound card or written to a file.
 
 pub mod file;
 #[cfg(any(feature = "kiwisdr", feature = "openwebrx"))]
@@ -14,6 +17,7 @@ pub mod openwebrx;
 #[cfg(feature = "kiwisdr")]
 pub mod kiwisdr;
 pub mod resample;
+pub mod sink;
 #[cfg(feature = "soundcard")]
 pub mod soundcard;
 
@@ -23,6 +27,7 @@ pub use openwebrx::{OpenWebRxConfig, OpenWebRxSource};
 #[cfg(feature = "kiwisdr")]
 pub use kiwisdr::{KiwiConfig, KiwiSource};
 pub use resample::Resampler;
+pub use sink::{AudioSink, WavSink};
 
 /// A chunk of audio ready for the decoder.
 #[derive(Clone, Debug, PartialEq)]

@@ -9,8 +9,9 @@ The [`rustyft8`](../rustyft8) crate decodes and encodes; this crate decides what
 it. Keeping them apart means the WSJT-X-verified code stays free of application concerns, async
 runtimes and wire formats.
 
-Today it contains audio input and the QSO automation. The websocket interface, station
-configuration and logging will live here too.
+Today it contains audio input and output, the QSO automation, an experimental transmit
+scheduler, and an experimental websocket interface for a browser UI. Station configuration
+and logging will live here too.
 
 ## `audio` - getting audio from the radio
 
@@ -103,6 +104,192 @@ files.
 **Caveat:** the sound-card path is written against `cpal` 0.18 and device enumeration is
 confirmed working, but live capture from a radio has not been tested here - that needs your
 hardware.
+
+## `waterfall` and `web` - the browser UI (experimental)
+
+`Waterfall` turns 12 kHz audio into spectrum rows: a 3840-point Hann FFT (3.125 Hz bins, two
+per FT8 tone) every 1920 samples (one FT8 symbol, 6.25 rows/s), 0-3500 Hz. Each bin is one byte,
+`round(2 * dB)`, on an absolute scale, so contrast and brightness are left to the client.
+
+`WebServer` (feature `web`, on by default) serves the browser UI and a websocket at `/ws`. It
+runs axum on its own small Tokio runtime thread so the audio path stays plain threads. The UI
+lives in [`web/`](../../web) at the repository root (Vue 3, Bootstrap 5, built with Vite);
+`build.rs` runs `npm run build` when its sources change and embeds the output in the binary, so
+the radio end serves it with no Node and no internet. Without npm the server still builds, and
+serves a page saying the UI was not built.
+
+Server to client:
+
+| Message | Frame | Content |
+|---|---|---|
+| `hello` | text | `{"type":"hello","protocol":1}`, sent first |
+| `state` | text | everything about the station in one message: `rx`, `tx` (Hz), `tx_enable`, `hold_tx`, `transmitting`, `tx_msg` (the message going out), `tone`, `atu_tuning`, `dial` (the radio's frequency in Hz, or null) and `rig_control` (whether `set_dial` and `atu_tune` work), `can_transmit`, and `qso` (own call/grid, `progress`, `partner`, `calling_cq`, `messages` Tx1..Tx6, `tx_number`, `parity`, `raw`; null when the server cannot transmit). On connect, on any change, and in reply to `get_state` |
+| `logged` | text | a completed QSO: `call`, `grid`, `rpt_sent`, `rpt_rcvd`, `freq`, `my_grid`, `start`, `end` |
+| `heardby` | text | who heard us, from PSKReporter, after each query (every 5 minutes) and on connect: `call`, `generated`, `minutes` (the window), `spots` (`call`, `grid`, `snr`, `freq` in RF Hz, `mode`, `time`, `lat`, `lon`) and `error` (why the last query failed; the spots are then the last good ones) |
+| `error` | text | to the client whose request failed: `{"type":"error","request":"transmit","message":"..."}`; and to every client when a transmission fails (PTT refused, audio gone), with `"request":"tx"` |
+| waterfall row | binary, type byte 1 | 20-byte header (time, start Hz, bin Hz) then one byte per bin; layout in `WaterfallRow::encode` |
+| `decodes` | text | one per decoder pass that found something: `{"type":"decodes","mode":"FT8","slot":…,"stage":"early","decodes":[{"snr":-12,"dt":0.3,"freq":1234.0,"msg":"CQ K1ABC FN42","ap":0}]}`. Each decode may carry `info` about its sender: `call`, `grid`, `grid_in_msg`, `km`, `bearing`, `country` (`name`, `prefix`, `continent`, `cq_zone`, `itu_zone`, `lat`, `lon`), `regions` (e.g. `["US-CO"]`), `lat`/`lon`/`pos` for a map, and `new` (worked-before flags, null until a QSO log is kept); see `enrich` below |
+
+Client to server:
+
+| Message | Does |
+|---|---|
+| `{"type":"set_freq","rx":1234}` (or `tx`, or both) | moves RX/TX for everyone (answered by `state`); RX steers the decoder as in WSJT-X |
+| `{"type":"set_identity","call":"N0YPR","grid":"DN70"}` | own callsign and grid (grid optional, 4 or 6 characters), from the UI; saved to `~/.rustyft8/station.json` for next time. Refused mid-QSO. Until a callsign is set, nothing transmits and the transmit commands answer `error` |
+| `{"type":"enable_tx","on":true}` | the Enable TX switch; off lets a transmission in progress finish |
+| `{"type":"halt"}` | stop now: cut the audio, unkey, Enable TX off, drop any queued raw message |
+| `{"type":"transmit","msg":"CQ N0YPR DN70","freq":1500,"slot":"even","repeat":false}` | a raw message; `freq` defaults to TX, `slot` (`even`/`odd`/`next`) to `next`. Goes out once Enable TX is on; stops the QSO engine transmitting. Refused with `error` if it would not go out as written |
+| `{"type":"answer","slot":…,"snr":-12,"dt":0.3,"freq":1234,"msg":"CQ K1ABC FN42"}` | answer a decode: the QSO engine takes over, Enable TX on |
+| `{"type":"call_cq","slot":"next"}` | call CQ, Enable TX on |
+| `{"type":"set_tx_msg","n":3}` | queue Tx1..Tx6 next |
+| `{"type":"tone","on":true}` | a steady tone at the TX frequency for setting drive level (WSJT-X's Tune): keys now, until `"on":false`, `halt` or 60 s. Independent of Enable TX |
+| `{"type":"atu_tune"}` | the radio's own antenna-tuner cycle, through rigctld (`G TUNE`): the radio keys and stops by itself; `atu_tuning` meanwhile, and no transmissions start |
+| `{"type":"set_dial","hz":14074000}` | tune the radio through rig control; the value read back arrives in `state`. With rigctld the dial is also polled every second, so turning the knob shows up |
+| `{"type":"set_hold_tx","on":true}` | Hold TX frequency (WSJT-X's "Hold Tx Freq"): answering a station moves RX onto it but TX stays put |
+| `{"type":"abort"}` | forget the current QSO, Enable TX off |
+| `{"type":"get_state"}` | answered with `state`, to this client only |
+
+With `--web` there is always a station, so a UI can set the callsign and grid even when the
+server only listens; `can_transmit` in `state` is true once a transmitter is attached
+(`--tx-device` or `--tx-wav`) and a callsign is set. `--call`/`--grid` override the saved ones.
+
+The raw command and the QSO engine never drive the radio together: queuing a raw message stops
+the engine transmitting, and `answer`/`call_cq` drop a queued raw message. Nothing transmits
+unless Enable TX is on, and nothing at all without a callsign.
+The station logic is `station::Station`, which knows nothing of the network.
+
+Everything is broadcast, and a slow client (a phone on a poor link) skips waterfall rows rather
+than holding anyone up. Decodes are not lost that way: the server keeps the last five minutes of
+them and replays them to every client that connects, and again to one that fell behind, so
+clients drop a decode they already have (same slot, frequency and text).
+
+Try it without a radio, then open the printed address on a phone on the same network:
+
+```sh
+rustyft8 server --source file --file some_slot.wav
+```
+
+`server` takes every `listen` source, and serves on 0.0.0.0:8080 unless `--web` says otherwise. The file is looped in real time from the next slot
+boundary, so decodes and the slot lines on the waterfall line up.
+
+To transmit from the web UI, add a callsign and a transmit device (and PTT):
+
+```sh
+rustyft8 server --source soundcard --device "USB Audio CODEC" \
+    --call N0YPR --grid DN70 --tx-device "USB Audio CODEC" --rigctld localhost --tx-level 0.3
+rustyft8 server --source file --file slot.wav --call N0YPR --tx-wav /tmp/tx   # no radio
+```
+
+Ctrl-C halts any transmission and unkeys the radio before exiting (a second Ctrl-C forces it).
+
+Every option can live in a config file instead: `~/.rustyft8/server.toml`, or `--config PATH`.
+Keys are the option names (`tx-device = "USB Audio CODEC"`, `data-ptt = true`), and anything typed
+on the command line overrides the file.
+[`server.example.toml`](../rustyft8-cli/server.example.toml) lists them all:
+
+```sh
+mkdir -p ~/.rustyft8 && cp crates/rustyft8-cli/server.example.toml ~/.rustyft8/server.toml
+rustyft8 server                    # everything from the file
+rustyft8 server --tx-level 0.2     # the file, with one option changed
+```
+
+## `tx` - transmitting (experimental)
+
+Turns "send this message in that slot" into keyed audio at the right moment:
+
+* `ft8_waveform` encodes a message (the WSJT-X-identical modulator in `rustyft8`) and refuses one
+  that would not go out as written: an over-long message would otherwise become truncated free text.
+* `TxScheduler` asks a `TxSource` what to send shortly before each slot. It keys PTT 0.2 s
+  before the audio, starts the audio 0.5 s into the slot as WSJT-X does (DT = 0), and unkeys
+  after it ends. A reply that is decided late still goes out, up to 1.5 s late, with the front
+  of the waveform cut so the rest stays aligned to the slot. It is a state machine advanced with
+  the current time, so it is tested with simulated time; `TxRunner` drives it from a real clock.
+* `Ptt` keys the radio: `Vox` (no control: the radio keys on audio) or `rig::Rigctld` (below).
+  Direct Icom CI-V and serial RTS/DTR come next.
+* `AudioSink` is where the audio goes: `SoundCardSink` (the rig's USB codec), or `WavSink`, which
+  writes each transmission to a `YYMMDD_HHMMSS.wav` file that `rustyft8 decode` reads.
+
+Halting cuts the audio and unkeys at once, and dropping the scheduler or runner does the same,
+so an error or shutdown cannot leave the transmitter keyed.
+
+```sh
+rustyft8 send "CQ N0YPR DN70"                       # writes ./YYMMDD_HHMMSS.wav at the next slot
+rustyft8 decode 261223_141245.wav                   # ... and it decodes: 1234 Hz, DT 0.0
+rustyft8 send "CQ N0YPR DN70" --device "USB Audio CODEC" --rigctld localhost --level 0.3   # real RF
+```
+
+The scheduler is tested end to end: what it plays is put back into a slot of noisy audio and
+decoded by the real decoder, on time and with a late start.
+
+`examples/acoustic_qso.rs` runs a complete QSO through real audio hardware: two stations (N0YPR
+calls CQ, K1ABC answers) share one computer's speakers and microphone, each driven by the QSO
+engine, and both log the contact. It has completed CQ to 73 over a laptop's speakers and mic:
+
+```sh
+cargo run --release -p rustyft8-server --example acoustic_qso -- "MacBook Pro Microphone" "MacBook Pro Speakers" 0.3
+``` The QSO engine is not yet connected
+to it, and nothing has been transmitted through a radio yet.
+
+## `rig` - radio control through Hamlib's rigctld
+
+Many operators already run [Hamlib](https://hamlib.github.io/)'s `rigctld` for their radio,
+sometimes shared with a logger. `rig::Rigctld` connects to it over TCP (port 4532 by default)
+for PTT, dial frequency and mode, so every radio Hamlib supports works without radio-specific
+code here.
+
+```sh
+rigctld -m 3085 -r /dev/ttyACM0 &               # e.g. an IC-705 on USB; `rigctl -l` lists models
+rustyft8 rig                                    # frequency, mode and PTT as rigctld reports them
+rustyft8 rig --freq 14074 --mode PKTUSB         # set them
+```
+
+* It uses Hamlib's extended response format, in which every reply ends in `RPRT <code>`, and
+  turns error codes into words ("command rejected by the radio", "radio is powered off", ...).
+* `PttMode::Data` sends `T 3` (data PTT) rather than `T 1`, for radios that take audio from the
+  rear or USB input only in data mode; WSJT-X offers the same choice.
+* A dropped connection is reopened and the command retried once, and a client that keyed the
+  radio unkeys it when dropped.
+
+Tested against a stand-in rigctld that speaks the protocol (`tests/rigctld_client.rs`); not yet
+against a real rigctld and radio.
+
+## `enrich` - who sent a decode, and where they are
+
+The decoder reports exactly what WSJT-X would. The server adds, per decode, what it knows about
+the station that sent it (`info` on each websocket decode):
+
+* **call and grid**: the grid from the message when it carries one (CQs, first calls), else the
+  one last heard from that call (`grid_in_msg` says which);
+* **distance and bearing** from your `--grid` (between 4-character square centres, so good to
+  roughly +-50-100 km);
+* **country, continent, CQ and ITU zones** from `cty.dat`, handling portable calls
+  (`W1AW/KH6`) and WSJT-X's KG4 rule (only KG4 + two letters is Guantanamo);
+* **state or province** (US, Canada, Australia) from the grid square: approximate, since a
+  callsign does not say, and a square on a border lists every region it touches.
+* **a map position**: the grid square's centre, or the country's reference point from
+  `cty.dat` when no grid has been heard (`pos` says which);
+* **`new`**, the worked-before flags (call, call on this band, country, country on this band,
+  state, grid): the field is there now but null until the QSO log exists.
+
+`cty.dat` is the Amateur Radio Country Files' table (country-files.com, by AD1C, MIT licence;
+`data/cty.dat.LICENSE`). A copy is built in, so this works offline; `rustyft8 update-cty`
+saves a newer one to `~/.rustyft8/cty.dat`, and the server uses whichever is newer (or
+`server --cty PATH`). The grid-to-region table `data/grid_regions.tsv` is generated by
+`tools/gen_grid_regions.py` from Natural Earth's public-domain boundaries.
+
+
+## `pskreporter` - who heard us, and reporting who we hear
+
+* **Who heard us** (on by default once a callsign is set): every five minutes - PSKReporter's
+  requested limit - the server asks `retrieve.pskreporter.info` which stations reported hearing
+  your callsign in the last `--psk-minutes` (default 10), and sends the result to the UI as
+  `heardby`, each with grid, SNR, RF frequency, mode and map position. `--no-psk` turns it off.
+  HTTPS trusts the operating system's certificates, so networks that intercept HTTPS still work.
+* **Reporting who we hear** (off; `--psk-send` turns it on): the stations we decode are sent to
+  `report.pskreporter.info:4739` as WSJT-X sends them - IPFIX over UDP, batched every two
+  minutes, each callsign at most every five minutes - at their RF frequency, so only when the
+  dial is known (e.g. `--rigctld`) and a callsign and grid are set. The packet format is a byte-
+  for-byte port of WSJT-X's `PSKReporterIPFIX.cpp`.
 
 ## `qso` - QSO automation
 

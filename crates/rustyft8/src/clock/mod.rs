@@ -27,6 +27,8 @@ use crate::ft8::decode::Decoded;
 pub use audio::{estimate_from_audio, AudioClockEstimate};
 pub use decodes::{estimate_from_decodes, DecodeClockEstimate};
 pub use gps::{GpsConfig, GpsMonitor, GpsOffset, GpsSource};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// FT8 slot length (s).
@@ -192,6 +194,45 @@ impl ClockTracker {
 /// System clock as Unix seconds.
 pub fn system_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// The clock correction shared between threads: the decoder's [`ClockTracker`] publishes its
+/// offset here, and whatever else keeps time — the transmitter, the QSO engine, the waterfall
+/// — reads the same corrected UTC from it, so we transmit in the slots we decode in.
+/// Clones share one offset.
+///
+/// ```
+/// use rustyft8::clock::SharedOffset;
+/// let offset = SharedOffset::default();
+/// let now = offset.clock(); // hand this to anything that takes `Fn() -> f64`
+/// offset.set(2.5);          // the system clock is 2.5 s slow
+/// assert!((now() - rustyft8::clock::system_now() - 2.5).abs() < 0.1);
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct SharedOffset(Arc<AtomicU64>);
+
+impl SharedOffset {
+    /// Seconds to add to the system clock to get UTC.
+    pub fn get(&self) -> f64 {
+        f64::from_bits(self.0.load(Ordering::Relaxed))
+    }
+    /// Change the offset (seconds to add to the system clock).
+    pub fn set(&self, offset: f64) {
+        self.0.store(offset.to_bits(), Ordering::Relaxed);
+    }
+    /// Corrected UTC for a system time (Unix seconds).
+    pub fn system_to_utc(&self, system: f64) -> f64 {
+        system + self.get()
+    }
+    /// Corrected UTC now (Unix seconds).
+    pub fn utc_now(&self) -> f64 {
+        system_now() + self.get()
+    }
+    /// A clock reading corrected UTC, following later changes to the offset.
+    pub fn clock(&self) -> impl Fn() -> f64 + Send + Sync + Clone + 'static {
+        let s = self.clone();
+        move || s.utc_now()
+    }
 }
 
 /// Wrap `x` into (-SLOT/2, SLOT/2].

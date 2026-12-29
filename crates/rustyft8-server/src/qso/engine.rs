@@ -139,6 +139,7 @@ pub struct TxPlan {
 
 /// A completed QSO, ready to log.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "web", derive(serde::Serialize))]
 pub struct QsoRecord {
     /// The station worked.
     pub call: String,
@@ -395,9 +396,24 @@ impl QsoEngine {
         self.reset_repeat_counters();
     }
 
+    /// Change own callsign and grid (regenerating the messages). Meant for between QSOs.
+    pub fn set_identity(&mut self, my_call: &str, my_grid: &str) {
+        self.cfg.my_call = my_call.trim().to_uppercase();
+        self.cfg.my_grid = my_grid.trim().to_uppercase();
+        self.my_base = base_call(&self.cfg.my_call);
+        self.regen();
+    }
+
     /// Stop transmitting; keep the QSO state.
     pub fn stop_tx(&mut self) {
         self.tx_enabled = false;
+    }
+
+    /// Resume transmitting whatever is queued, with the current partner and state (WSJT-X's
+    /// "Enable Tx" after it was turned off). With no QSO this resumes calling CQ.
+    pub fn enable_tx(&mut self) {
+        self.tx_enabled = true;
+        self.reset_repeat_counters();
     }
 
     /// Forget the current QSO and stop transmitting (WSJT-X `abortQSO`).
@@ -414,6 +430,11 @@ impl QsoEngine {
     /// Set the audio frequency we transmit on (Hz).
     pub fn set_tx_freq(&mut self, hz: f32) {
         self.tx_freq = hz;
+    }
+
+    /// Set the audio frequency we listen on (Hz): 73s and replies near it are matched to the QSO.
+    pub fn set_rx_freq(&mut self, hz: f32) {
+        self.rx_freq = hz;
     }
 
     // ---- decodes in ----------------------------------------------------------------------
