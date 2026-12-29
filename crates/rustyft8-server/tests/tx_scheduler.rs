@@ -315,6 +315,38 @@ fn a_tone_keys_now_and_is_steady_until_stopped() {
 }
 
 #[test]
+fn the_level_changes_at_once_during_a_tone_and_for_later_transmissions() {
+    let log = Log::default();
+    let mut s = scheduler(&log, cq);
+    s.tone(true, 1000.0, at(&log, 3.0));
+    // Turned down while it plays, as when watching the ALC: the tone carries on, in phase, at
+    // the new level; PTT is not touched.
+    s.set_level(0.1, at(&log, 4.0)).unwrap();
+    assert_eq!(log.times("ptt on").len(), 1, "stays keyed");
+    let played = log.played.lock().unwrap().clone();
+    assert_eq!(played.len(), 2, "the rest of the tone replaces what was queued");
+    let (t, again) = &played[1];
+    assert_eq!(*t, SLOT + 4.0);
+    let after = &again[1200..13_200];
+    let peak = after.iter().fold(0f32, |m, v| m.max(v.abs()));
+    assert!((peak - 0.1).abs() < 0.005, "at the new level: {peak}");
+    // In phase: the first new sample continues the original tone (0.8 s into its audio).
+    let w = 2.0 * std::f64::consts::PI * 1000.0 / 12_000.0;
+    let expect = (w * (0.8 * 12_000.0)).sin() as f32 * 0.5;
+    assert!((again[0] - expect).abs() < 0.01, "continues the waveform: {} vs {expect}", again[0]);
+    let remaining = (0.2 + s.config().tone_max - 1.0) * 12_000.0;
+    assert!((again.len() as f64 - remaining).abs() < 2.0, "to the same end: {}", again.len());
+
+    s.tone(false, 1000.0, at(&log, 5.0));
+    assert!(s.set_level(1.5, at(&log, 5.0)).is_err() && s.set_level(f32::NAN, at(&log, 5.0)).is_err());
+    assert_eq!(s.config().level, 0.1, "a refused level changes nothing");
+    run(&mut s, &log, 5.0, 31.0);
+    let (_, ft8) = log.played.lock().unwrap().last().unwrap().clone();
+    let peak = ft8.iter().fold(0f32, |m, v| m.max(v.abs()));
+    assert!((peak - 0.1).abs() < 0.01, "the next transmission at the new level: {peak}");
+}
+
+#[test]
 fn a_tone_stops_by_itself_after_the_limit() {
     let log = Log::default();
     let mut s = TxScheduler::new(

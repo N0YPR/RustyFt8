@@ -9,7 +9,7 @@
 
 use super::link::Link;
 use super::wire;
-use crate::rig::{RigControl, RigError};
+use crate::rig::{MeterKind, MeterReading, RigControl, RigError};
 use crate::tx::{Ptt, PttError};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -111,6 +111,39 @@ mod cmd {
     pub const TUNER: u8 = 0x01;
     /// Tuner sub-command value: run a tuning cycle.
     pub const TUNE_NOW: u8 = 0x02;
+    /// Followed by the meter's sub-command; answered with a reading 0000..0255 in BCD.
+    pub const METER: u8 = 0x15;
+}
+
+/// Each meter's CI-V sub-command, and the points of its scale that Icom publishes for its
+/// current radios (reading, value), between which it is linear. No points: shown as a bar.
+type Scale = &'static [(f32, f32)];
+const METERS: [(MeterKind, u8, Scale); 7] = [
+    (MeterKind::S, 0x02, &[(0.0, -54.0), (120.0, 0.0), (241.0, 60.0)]), // S0, S9, S9+60 dB
+    (MeterKind::Power, 0x11, &[(0.0, 0.0), (143.0, 50.0), (213.0, 100.0)]), // % of set power
+    (MeterKind::Swr, 0x12, &[(0.0, 1.0), (48.0, 1.5), (80.0, 2.0), (120.0, 3.0)]),
+    (MeterKind::Alc, 0x13, &[(0.0, 0.0), (120.0, 100.0)]), // % of the ALC zone
+    (MeterKind::Comp, 0x14, &[(0.0, 0.0), (130.0, 15.0), (241.0, 30.0)]), // dB
+    (MeterKind::Voltage, 0x15, &[]), // scales differ by model: a bar only
+    (MeterKind::Current, 0x16, &[]),
+];
+
+/// A meter reading: four BCD digits, most significant first (`01 20` is 120).
+pub fn meter_raw(b: &[u8]) -> Option<u16> {
+    let [hi, lo] = b else { return None };
+    let d = |x: u8| ((x >> 4) <= 9 && (x & 0x0f) <= 9).then_some((x >> 4) as u16 * 10 + (x & 0x0f) as u16);
+    Some(d(*hi)? * 100 + d(*lo)?)
+}
+
+/// A raw reading (0..=255) on a meter's published scale; past the last point the last segment
+/// carries on.
+pub fn calibrate(points: &[(f32, f32)], raw: f32) -> Option<f32> {
+    if points.len() < 2 {
+        return None;
+    }
+    let seg = points.windows(2).find(|w| raw <= w[1].0).unwrap_or(&points[points.len() - 2..]);
+    let ((x0, y0), (x1, y1)) = (seg[0], seg[1]);
+    Some(y0 + (raw - x0) * (y1 - y0) / (x1 - x0))
 }
 
 /// Talks CI-V to the radio over its link: [`RigControl`] and [`Ptt`] for the station.
@@ -135,6 +168,8 @@ struct Shared {
     waiting: Mutex<Option<Waiting>>,
     /// The dial as last announced or read, Hz.
     dial: Mutex<Option<f64>>,
+    /// The meters the radio answered for when asked ([`IcomRig::probe_meters`]).
+    meters: Mutex<Vec<MeterKind>>,
     /// How many bytes the radio writes a frequency in (5, or 6 on the IC-905).
     freq_len: Mutex<usize>,
     keyed: Mutex<bool>,
@@ -151,6 +186,7 @@ impl IcomRig {
             waiting: Mutex::new(None),
             dial: Mutex::new(None),
             freq_len: Mutex::new(5),
+            meters: Mutex::new(Vec::new()),
             keyed: Mutex::new(false),
         });
         let s = shared.clone();
@@ -226,6 +262,17 @@ impl IcomRig {
         self.command(command, &[]).map(|_| ())
     }
 
+    /// Find out which meters the radio reads: each one it answers for (rather than refusing,
+    /// or not knowing the command) is offered from then on.
+    pub(super) fn probe_meters(&self) {
+        let found: Vec<MeterKind> = METERS
+            .iter()
+            .filter(|(_, sub, _)| self.command(&[cmd::METER, *sub], &[cmd::METER, *sub]).is_ok_and(|d| meter_raw(&d).is_some()))
+            .map(|(k, _, _)| *k)
+            .collect();
+        *self.shared.meters.lock().unwrap() = found;
+    }
+
     pub fn set_ptt(&self, on: bool) -> Result<(), RigError> {
         let r = self.setting(&[cmd::TX, cmd::PTT, on as u8]);
         if r.is_ok() || !on {
@@ -290,6 +337,21 @@ impl RigControl for IcomRig {
         let data = self.command(&[cmd::TX, cmd::PTT], &[cmd::TX, cmd::PTT])?;
         Ok(data.first().is_some_and(|&b| b != 0))
     }
+
+    fn meter_kinds(&self) -> Vec<MeterKind> {
+        self.shared.meters.lock().unwrap().clone()
+    }
+
+    fn meters(&mut self) -> Result<Vec<MeterReading>, RigError> {
+        let kinds = self.meter_kinds();
+        let mut out = Vec::with_capacity(kinds.len());
+        for (kind, sub, points) in METERS.iter().filter(|(k, _, _)| kinds.contains(k)) {
+            let data = self.command(&[cmd::METER, *sub], &[cmd::METER, *sub])?;
+            let raw = meter_raw(&data).ok_or_else(|| RigError::Radio(format!("meter reading {data:02X?}")))? as f32;
+            out.push(MeterReading { kind: *kind, level: (raw / 255.0).clamp(0.0, 1.0), value: calibrate(points, raw) });
+        }
+        Ok(out)
+    }
 }
 
 impl Ptt for IcomRig {
@@ -326,6 +388,22 @@ mod tests {
         assert_eq!(set_len(14_074_000, 6), 6, "an IC-905 writes six bytes on every band");
         assert_eq!(set_len(10_368_100_000, 5), 6, "five bytes cannot hold 10 GHz");
         assert_eq!(set_len(144_174_000, 0), 5, "nothing seen yet");
+    }
+
+    #[test]
+    fn meter_readings_and_scales() {
+        assert_eq!(meter_raw(&[0x01, 0x20]), Some(120));
+        assert_eq!(meter_raw(&[0x02, 0x55]), Some(255));
+        assert_eq!(meter_raw(&[0x0a, 0x00]), None);
+        assert_eq!(meter_raw(&[0x01]), None);
+        let swr = METERS[2].2;
+        assert_eq!(calibrate(swr, 0.0), Some(1.0));
+        assert_eq!(calibrate(swr, 64.0), Some(1.75));
+        assert_eq!(calibrate(swr, 120.0), Some(3.0));
+        let s = METERS[0].2;
+        assert_eq!(calibrate(s, 120.0), Some(0.0), "S9");
+        assert_eq!(calibrate(s, 60.0), Some(-27.0), "halfway to S9 is 27 dB below it");
+        assert_eq!(calibrate(METERS[5].2, 100.0), None, "a bar only");
     }
 
     #[test]

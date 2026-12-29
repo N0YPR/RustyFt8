@@ -23,6 +23,8 @@ export function createConnection(url = defaultUrl()) {
     logged: [],
     /** Notices to show briefly: {id, kind: "error"|"logged", text}. */
     notices: [],
+    /** The radio's meters as last read, by kind ({level, value}); empty for a radio without. */
+    meters: {},
     /** Waterfall rows received per second, for the status line. */
     rowRate: 0,
   });
@@ -55,6 +57,7 @@ export function createConnection(url = defaultUrl()) {
           state.freqs = { rx: msg.rx, tx: msg.tx };
           state.station = msg;
         } else if (msg.type === "heardby") state.heardby = msg;
+        else if (msg.type === "meters") state.meters = Object.fromEntries(msg.meters.map((m) => [m.kind, m]));
         else if (msg.type === "error") notice("error", msg.message);
         else if (msg.type === "logged") {
           // The server replays the session's QSOs on every connect: keep each once, and only

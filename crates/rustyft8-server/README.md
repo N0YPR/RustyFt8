@@ -308,6 +308,10 @@ How it works:
   slot.
 * CI-V: dial frequency (read and set), PTT, and a tuner cycle. The radio's own announcements of a
   new frequency (someone turned the knob) are followed too.
+* Meters: on connecting, each CI-V meter (S, output power, SWR, ALC, COMP, supply voltage, drain
+  current) is asked for once, and those the radio answers are read four times a second and sent
+  to the browser. S, power, SWR, ALC and COMP are converted with Icom's published scales; voltage
+  and current, whose scales differ by model, are shown as bars.
 
 Tested against a fake radio that speaks the protocol (`src/icom/tests.rs`): logging in, a wrong
 password, audio both ways, CI-V commands, a packet asked for again, a clean logout, a server
@@ -315,6 +319,23 @@ listing two radios, and six-byte frequencies. Not yet against a real radio.
 
 Not yet checked on the dual-receiver radios (IC-9700, IC-7610): dial commands go to the selected
 receiver, and the mono audio asked for should be the main one.
+
+## `drive` - transmit level, by hand or from the radio's meters
+
+The level the radio gets can be changed at any time (`set_tx_level` on the websocket), at once
+even while the Tone is going out, so the WSJT-X routine works from the phone: hold the tone,
+raise the level until the radio's ALC shows, back off. The level is remembered per band in
+`~/.rustyft8/drive.json`; `--tx-level` overrides it at startup.
+
+With a radio that reports its meters (an Icom on the network), `auto_drive` does that routine
+itself: a tone from -30 dB, raised 2 dB at a time, waiting for the radio's buffered audio and
+meters after each step, until ALC rises from rest or output power stops rising; then 2 dB less is
+set and remembered. `halt` stops it, leaving the level alone. Any other radio gets no meters and
+no automatic setting; the browser shows neither.
+
+The sweep itself (`drive::Sweep`) is pure and tested against model radios that limit at known
+levels, with power only, ALC only, both, or neither; `tests/drive.rs` runs it through the station
+with the real transmit runner.
 
 ## `enrich` - who sent a decode, and where they are
 

@@ -228,6 +228,30 @@ briefly at the top of the screen.
 
 - [server errors and logged QSOs appear as notices](tests/qso.spec.js#L159)
 
+## Drive and meters
+
+**Drive.** Below the transmit buttons, whenever the station can transmit, a slider sets the
+transmit level in dB below full scale (0 to −40 dB, as WSJT-X's Pwr slider). Hold the Tone and
+slide: the level changes at once, and the server remembers it for the band the dial is on.
+
+- [a radio without meters: the drive slider, but no meters and no Auto drive](tests/drive.spec.js#L13)
+- [moving the drive slider sends the level, and shows the server's](tests/drive.spec.js#L22)
+
+**Meters.** A radio that reports its meters (an Icom on the network) has each one it reports
+shown as a bar with its reading: S, Po, SWR, ALC, COMP, Vd and Id. ALC acting and an SWR of 2
+or more show in the warning colour. With any other radio there are no meters, so none show.
+
+- [every meter it reports is shown with its reading](tests/drive.spec.js#L33)
+- [its meters are shown, but Auto drive is not offered](tests/drive.spec.js#L77)
+
+**Auto drive.** Next to the slider when the radio reports output power or ALC. The server
+sends a tone, raises it until the ALC acts or the power stops rising, backs off, and sets the
+slider. The button reads "Setting drive…" meanwhile and stops it (a halt) if pressed; the
+result is shown under the slider.
+
+- [Auto drive runs, shows that it is running, and reports the level it found](tests/drive.spec.js#L54)
+- [Auto drive can be stopped, which halts](tests/drive.spec.js#L66)
+
 ## Whole QSOs
 
 End to end through the UI, against the fake server's QSO engine and simulated stations

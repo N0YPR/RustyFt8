@@ -266,9 +266,10 @@ enum Cmd {
         /// With --rigctld: use data PTT (T 3)
         #[arg(long)]
         data_ptt: bool,
-        /// Transmit level, fraction of full scale; set it so the radio's ALC stays at zero
-        #[arg(long, default_value_t = 0.5)]
-        tx_level: f32,
+        /// Transmit level, fraction of full scale; set it so the radio's ALC stays at zero.
+        /// Default: the level last set for the band (in the web UI), else 0.5
+        #[arg(long)]
+        tx_level: Option<f32>,
         /// Start with Hold TX frequency on: answering a station leaves TX where it is
         #[arg(long)]
         hold_tx: bool,
@@ -634,7 +635,7 @@ struct TxOpts {
     wav: Option<String>,
     rigctld: Option<String>,
     data_ptt: bool,
-    level: f32,
+    level: Option<f32>,
     hold_tx: bool,
 }
 
@@ -702,7 +703,7 @@ fn start_station(
         (None, None, Some(r)) => r.tx_latency().as_secs_f64(),
         _ => 0.0,
     };
-    if !(0.0..=1.0).contains(&t.level) {
+    if t.level.is_some_and(|l| !(0.0..=1.0).contains(&l)) {
         die("--tx-level must be between 0 and 1".into());
     }
     if t.data_ptt && t.rigctld.is_none() {
@@ -737,6 +738,16 @@ fn start_station(
             }
         }
     }
+    // The drive level per band, remembered from the web UI (after the dial is known, so the
+    // band is); --tx-level overrides it for now.
+    if let Some(home) = std::env::var_os("HOME") {
+        station.use_drive_file(std::path::PathBuf::from(home).join(".rustyft8").join("drive.json"), t.level);
+    } else if let Some(l) = t.level {
+        let _ = station.set_tx_level(l);
+    }
+    // Auto drive waits, after each change of level, for the radio's buffered audio to go out
+    // and its meters to follow.
+    station.set_auto_drive_settle(std::time::Duration::from_secs_f64(0.35 + tx_latency));
     server.attach_station(station.clone());
     if let Some(sink) = sink {
         let ptt: Box<dyn Ptt> = match (&t.rigctld, icom) {
@@ -746,7 +757,7 @@ fn start_station(
         };
         eprintln!("transmit: {}; PTT: {}", sink.describe(), ptt.describe());
         let defaults = TxConfig::default();
-        let cfg = TxConfig { level: t.level, audio_offset: defaults.audio_offset - tx_latency, ..defaults };
+        let cfg = TxConfig { level: station.tx_level(), audio_offset: defaults.audio_offset - tx_latency, ..defaults };
         let sched = TxScheduler::new(cfg, station.source(), sink, ptt);
         station.attach_runner(TxRunner::spawn(sched, clock.clock()));
     }

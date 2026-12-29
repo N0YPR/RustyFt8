@@ -97,8 +97,8 @@ enum State {
     Keyed { slot: f64, audio_at: f64, samples: Vec<f32>, late: f64 },
     /// Audio going out until `ends`.
     Playing { slot: f64, ends: f64 },
-    /// A steady tone, until `ends` at the latest.
-    Tone { ends: f64 },
+    /// A steady tone at `freq` Hz, its audio starting at `start`, until `ends` at the latest.
+    Tone { ends: f64, freq: f32, start: f64 },
 }
 
 /// Runs transmissions: asks a [`TxSource`] before each slot, keys a [`Ptt`], plays through an
@@ -165,20 +165,38 @@ impl TxScheduler {
         // Silence for the PTT lead, then the tone, ramped in over 10 ms so it does not click.
         let lead = (self.cfg.ptt_lead * 12_000.0) as usize;
         let n = (self.cfg.tone_max * 12_000.0) as usize;
-        let w = 2.0 * std::f64::consts::PI * freq as f64 / 12_000.0;
         let mut tone = vec![0f32; lead];
-        tone.extend((0..n).map(|i| {
-            let ramp = (i as f32 / 120.0).min(1.0);
-            self.cfg.level * ramp * (w * i as f64).sin() as f32
-        }));
+        tone.extend(tone_samples(freq, 0, n, 0.0, self.cfg.level));
         if let Err(e) = self.sink.play(tone, now) {
             let _ = self.ptt.set(false);
             ev.push(TxEvent::Failed { slot_start: now, error: e.to_string() });
             return ev;
         }
         ev.push(TxEvent::ToneStarted { freq });
-        self.state = State::Tone { ends: now + self.cfg.ptt_lead + self.cfg.tone_max };
+        let start = now + self.cfg.ptt_lead;
+        self.state = State::Tone { ends: start + self.cfg.tone_max, freq, start };
         ev
+    }
+
+    /// Change the output level (fraction of full scale, 0..=1), from the next transmission on,
+    /// and at once for a tone going out: what the operator does while watching the radio's
+    /// ALC. A level outside 0..=1 is refused.
+    pub fn set_level(&mut self, level: f32, now: f64) -> Result<(), String> {
+        if !level.is_finite() || !(0.0..=1.0).contains(&level) {
+            return Err(format!("level {level} is outside 0..1"));
+        }
+        let old = std::mem::replace(&mut self.cfg.level, level);
+        if let State::Tone { ends, freq, start } = self.state {
+            // Carry on from where the tone is, in phase, gliding to the new level over 10 ms.
+            let samples = |secs: f64| (secs.max(0.0) * 12_000.0).round() as usize;
+            let from = samples(now - start);
+            let n = samples(ends - now.max(start));
+            let lead = vec![0f32; samples(start - now)];
+            let mut tone = lead;
+            tone.extend(tone_samples(freq, from, n, old, level));
+            self.sink.play(tone, now).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     fn end_tone(&mut self, reason: &'static str, ev: &mut Vec<TxEvent>) {
@@ -193,11 +211,11 @@ impl TxScheduler {
         let mut ev = Vec::new();
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => self.maybe_start(now, &mut ev),
-            State::Tone { ends } => {
+            State::Tone { ends, freq, start } => {
                 if now >= ends {
                     self.end_tone("timeout", &mut ev);
                 } else {
-                    self.state = State::Tone { ends };
+                    self.state = State::Tone { ends, freq, start };
                 }
             }
             State::Armed { slot, key_at, audio_at, samples, late, req } => {
@@ -264,7 +282,7 @@ impl TxScheduler {
     pub fn next_due(&self, now: f64) -> f64 {
         match &self.state {
             State::Armed { key_at, .. } => *key_at,
-            State::Tone { ends } => *ends,
+            State::Tone { ends, .. } => *ends,
             State::Keyed { audio_at, .. } => *audio_at,
             State::Playing { ends, .. } => (ends + self.cfg.ptt_tail).max(now),
             // Before the next window: sleep until it opens. In it: keep asking.
@@ -351,4 +369,15 @@ impl Drop for TxScheduler {
             let _ = self.ptt.set(false);
         }
     }
+}
+
+/// `n` samples of a steady tone at `freq` Hz, starting `from` samples into it (so a tone
+/// carries on in phase), its level going from `ramp_from` to `level` over the first 10 ms.
+fn tone_samples(freq: f32, from: usize, n: usize, ramp_from: f32, level: f32) -> impl Iterator<Item = f32> {
+    let w = 2.0 * std::f64::consts::PI * freq as f64 / 12_000.0;
+    (0..n).map(move |i| {
+        let k = (i as f32 / 120.0).min(1.0);
+        let a = ramp_from + (level - ramp_from) * k;
+        a * (w * (from + i) as f64).sin() as f32
+    })
 }
