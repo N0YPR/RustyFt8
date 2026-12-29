@@ -232,6 +232,8 @@ to it, and nothing has been transmitted through a radio yet.
 
 ## `rig` - radio control through Hamlib's rigctld
 
+(For an Icom radio on the network, [`icom`](#icom---icom-radios-over-the-network) needs no Hamlib.)
+
 Many operators already run [Hamlib](https://hamlib.github.io/)'s `rigctld` for their radio,
 sometimes shared with a logger. `rig::Rigctld` connects to it over TCP (port 4532 by default)
 for PTT, dial frequency and mode, so every radio Hamlib supports works without radio-specific
@@ -252,6 +254,51 @@ rustyft8 rig --freq 14074 --mode PKTUSB         # set them
 
 Tested against a stand-in rigctld that speaks the protocol (`tests/rigctld_client.rs`); not yet
 against a real rigctld and radio.
+
+## `icom` - Icom radios over the network
+
+Icom's network-capable radios (IC-705, IC-9700, IC-7610, IC-905, ...) carry receive audio,
+transmit audio and CI-V control over Wi-Fi or Ethernet. `icom::Icom` speaks that protocol
+directly: no USB cable, sound card, Hamlib or helper program between the radio and the station.
+
+```sh
+rustyft8 listen --source icom --host 192.168.1.50 --icom-user n0ypr --icom-password secret
+rustyft8 server --source icom --host 192.168.1.50 --icom-user n0ypr --icom-password secret --call N0YPR
+```
+
+With `server`, the radio is also the transmitter (its audio link), the PTT and the dial (both by
+CI-V), unless `--tx-device`, `--tx-wav` or `--rigctld` say otherwise. Put the user name and
+password in `~/.rustyft8/server.toml` (`icom-user`, `icom-password`) rather than typing them, and
+keep that file private.
+
+On the radio (IC-705 menus; the others are similar):
+
+* **Set > WLAN Set**: connect it to your network (or let the Pi join the radio's own access
+  point), and turn **Remote Settings > Network Control** on.
+* **Network User1**: the user name and password given above.
+* **Set > Connectors > MOD Input > DATA MOD**: **WLAN**, so what we send is what goes out.
+* Use a data mode (USB-D) for FT8.
+
+How it works:
+
+* The radio listens on three UDP ports: control (50001), CI-V (50002) and audio (50003). On the
+  control port we log in, the radio says what it is (model, CI-V address), and we ask it to open
+  the other two; the login token is renewed every minute, as the radio expects.
+* Each port is its own link (`icom/link.rs`): a handshake, pings both ways, and numbered packets
+  either end can ask for again. Received packets are put back in order; one that never arrives is
+  given up on after 100 ms so audio keeps flowing.
+* Audio is 48 kHz 16-bit mono both ways, four times the decoder's 12 kHz. Received audio is timed
+  by counting samples, like a sound card, and re-anchored every few seconds against the
+  least-delayed packet, so a lost packet cannot leave the slots misplaced.
+* The radio holds 300 ms of transmit audio before sending it, to ride out Wi-Fi hiccups, so the
+  transmitter starts that much earlier and the signal still leaves at the usual 0.5 s into the
+  slot.
+* CI-V: dial frequency (read and set), PTT, and a tuner cycle. The radio's own announcements of a
+  new frequency (someone turned the knob) are followed too.
+
+Tested against a fake radio that speaks the protocol (`src/icom/tests.rs`): logging in, a wrong
+password, audio both ways, CI-V commands, a packet asked for again, and a clean logout. Not yet
+against a real radio.
 
 ## `enrich` - who sent a decode, and where they are
 

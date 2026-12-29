@@ -290,18 +290,26 @@ enum Cmd {
 /// Where the audio comes from and how it is decoded: shared by `listen` and `server`.
 #[derive(clap::Args)]
 struct RxArgs {
-    /// Where the audio comes from: soundcard, openwebrx, kiwisdr or file
+    /// Where the audio comes from: soundcard, icom, openwebrx, kiwisdr or file. `icom` is an
+    /// Icom radio over the network (IC-705, IC-9700, ...); `server` then also transmits
+    /// through it and controls it by CI-V
     #[arg(long, default_value = "soundcard")]
     source: String,
     /// WAV file for `--source file`, replayed in real time and looped
     #[arg(long)]
     file: Option<String>,
-    /// Network receiver host name (openwebrx, kiwisdr)
+    /// Host name or address of the radio or network receiver (icom, openwebrx, kiwisdr)
     #[arg(long, default_value = "")]
     host: String,
-    /// Network receiver port
-    #[arg(long, default_value_t = 8073)]
-    port: u16,
+    /// Its port: 8073 by default, or the radio's control port (50001) for icom
+    #[arg(long)]
+    port: Option<u16>,
+    /// The network user name set on the Icom radio
+    #[arg(long, default_value = "")]
+    icom_user: String,
+    /// The network password set on the Icom radio
+    #[arg(long, default_value = "")]
+    icom_password: String,
     /// Dial frequency in kHz (network sources), e.g. 7074 or 14074
     #[arg(long, default_value_t = 7074.0)]
     freq: f64,
@@ -660,11 +668,15 @@ fn stopping() -> bool {
 /// `clock` is corrected UTC from the decoder's clock tracker: the QSO engine and the
 /// transmitter keep time by it, so we transmit in the same slots we decode in, whatever the
 /// system clock says.
+///
+/// With an Icom radio (`--source icom`), transmit audio, PTT and rig control go to it as well,
+/// unless `--tx-device`/`--tx-wav` or `--rigctld` say otherwise.
 fn start_station(
     t: TxOpts,
     server: &rustyft8_server::web::WebServer,
     fixed_dial: Option<f64>,
     clock: &rustyft8::clock::SharedOffset,
+    icom: Option<&rustyft8_server::icom::Icom>,
 ) -> rustyft8_server::station::Station {
     use rustyft8_server::audio::{soundcard::SoundCardSink, AudioSink, WavSink};
     use rustyft8_server::qso::QsoConfig;
@@ -683,7 +695,12 @@ fn start_station(
                 .unwrap_or_else(|e| die(format!("{e}\nTry `rustyft8 devices`."))),
         )),
         (None, Some(dir)) => Some(Box::new(WavSink::new(dir, 15.0).unwrap_or_else(|e| die(e.to_string())))),
-        (None, None) => None,
+        (None, None) => icom.map(|r| Box::new(r.audio_sink()) as Box<dyn AudioSink>),
+    };
+    // The radio holds network audio a moment before sending it: start that much early.
+    let tx_latency = match (&t.device, &t.wav, icom) {
+        (None, None, Some(r)) => r.tx_latency().as_secs_f64(),
+        _ => 0.0,
     };
     if !(0.0..=1.0).contains(&t.level) {
         die("--tx-level must be between 0 and 1".into());
@@ -706,14 +723,15 @@ fn start_station(
         "station: {} {}{}",
         if station.my_call().is_empty() { "(no callsign yet: set one in the web UI)".to_string() } else { station.my_call() },
         station.my_grid(),
-        if sink.is_none() { "; no transmitter (--tx-device or --tx-wav to transmit)" } else { "" }
+        if sink.is_none() { "; no transmitter (--tx-device, --tx-wav or --source icom to transmit)" } else { "" }
     );
     // Rig control (dial, the radio's tuner): its own rigctld connection, so PTT keeps the
     // other; the dial is polled so the radio's knob shows up. Without it, a network
     // receiver's frequency, read-only.
-    match &t.rigctld {
-        Some(addr) => station.attach_rig(Box::new(open_rigctld(addr)), std::time::Duration::from_secs(1)),
-        None => {
+    match (&t.rigctld, icom) {
+        (Some(addr), _) => station.attach_rig(Box::new(open_rigctld(addr)), std::time::Duration::from_secs(1)),
+        (None, Some(r)) => station.attach_rig(Box::new(r.rig()), std::time::Duration::from_secs(1)),
+        (None, None) => {
             if let Some(hz) = fixed_dial {
                 station.set_fixed_dial(hz);
             }
@@ -721,12 +739,15 @@ fn start_station(
     }
     server.attach_station(station.clone());
     if let Some(sink) = sink {
-        let ptt: Box<dyn Ptt> = match &t.rigctld {
-            Some(addr) => Box::new(open_rigctld(addr).with_ptt_mode(if t.data_ptt { PttMode::Data } else { PttMode::Mic })),
-            None => Box::new(Vox),
+        let ptt: Box<dyn Ptt> = match (&t.rigctld, icom) {
+            (Some(addr), _) => Box::new(open_rigctld(addr).with_ptt_mode(if t.data_ptt { PttMode::Data } else { PttMode::Mic })),
+            (None, Some(r)) => Box::new(r.rig()),
+            (None, None) => Box::new(Vox),
         };
         eprintln!("transmit: {}; PTT: {}", sink.describe(), ptt.describe());
-        let sched = TxScheduler::new(TxConfig { level: t.level, ..TxConfig::default() }, station.source(), sink, ptt);
+        let defaults = TxConfig::default();
+        let cfg = TxConfig { level: t.level, audio_offset: defaults.audio_offset - tx_latency, ..defaults };
+        let sched = TxScheduler::new(cfg, station.source(), sink, ptt);
         station.attach_runner(TxRunner::spawn(sched, clock.clock()));
     }
     station
@@ -823,9 +844,12 @@ fn web_stage(stage: &Stage) -> rustyft8_server::web::DecodeStage {
 /// Open the requested audio source and decode from it until interrupted: `listen`, and with
 /// the web UI and station in `opts`, `server`.
 fn listen(rx: &RxArgs, opts: ListenOpts) {
-    let RxArgs { source, file, host, port, freq, device, channel, ft4, depth, clock, seconds } = rx;
-    let (source, host, port, freq, device, channel, ft4, depth, clock, seconds) =
-        (source.as_str(), host.as_str(), *port, *freq, device.as_deref(), channel.as_str(), *ft4, *depth, clock.as_str(), *seconds);
+    let RxArgs { source, file, host, port, icom_user, icom_password, freq, device, channel, ft4, depth, clock, seconds } = rx;
+    let port = port.unwrap_or(if source == "icom" { 50001 } else { 8073 });
+    let (source, host, freq, device, channel, ft4, depth, clock, seconds) =
+        (source.as_str(), host.as_str(), *freq, device.as_deref(), channel.as_str(), *ft4, *depth, clock.as_str(), *seconds);
+    // An Icom radio is the audio source and, for `server`, the transmitter and rig too.
+    let mut icom: Option<rustyft8_server::icom::Icom> = None;
     use rustyft8_server::audio::{
         kiwisdr::{KiwiConfig, KiwiSource},
         openwebrx::{OpenWebRxConfig, OpenWebRxSource},
@@ -887,6 +911,22 @@ fn listen(rx: &RxArgs, opts: ListenOpts) {
                 }
             }
         }
+        "icom" => {
+            need_host("icom");
+            if icom_user.is_empty() {
+                eprintln!("--source icom needs --icom-user and --icom-password (the radio's network user)");
+                std::process::exit(2);
+            }
+            let mut cfg = rustyft8_server::icom::IcomConfig::new(host, icom_user.as_str(), icom_password.as_str());
+            cfg.port = port;
+            let radio = rustyft8_server::icom::Icom::connect(&cfg).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(1);
+            });
+            let src = radio.audio_source().expect("a new connection has its audio");
+            icom = Some(radio);
+            Box::new(src)
+        }
         "file" => {
             let Some(path) = file else {
                 eprintln!("--source file needs --file");
@@ -901,7 +941,7 @@ fn listen(rx: &RxArgs, opts: ListenOpts) {
             }
         }
         other => {
-            eprintln!("--source must be soundcard, openwebrx, kiwisdr or file (got {other})");
+            eprintln!("--source must be soundcard, icom, openwebrx, kiwisdr or file (got {other})");
             std::process::exit(2);
         }
     };
@@ -925,7 +965,7 @@ fn listen(rx: &RxArgs, opts: ListenOpts) {
     eprintln!("mode: {}  depth: {}  clock: {}", if ft4 { "FT4" } else { "FT8" }, depth, clock);
     let web = WebTap::start(opts.web.as_deref());
     stop_on_ctrl_c();
-    let has_tx = opts.tx.device.is_some() || opts.tx.wav.is_some();
+    let has_tx = opts.tx.device.is_some() || opts.tx.wav.is_some() || icom.is_some();
     // Only `server` has a web UI, and with it the station; `listen` just prints decodes.
     let station = match &web {
         None => None,
@@ -935,7 +975,7 @@ fn listen(rx: &RxArgs, opts: ListenOpts) {
         }
         Some(w) => {
             let fixed_dial = matches!(source, "openwebrx" | "kiwisdr").then_some(freq * 1000.0);
-            Some(start_station(opts.tx, &w.server, fixed_dial, &utc))
+            Some(start_station(opts.tx, &w.server, fixed_dial, &utc, icom.as_ref()))
         }
     };
     // PSKReporter: who heard us (every 5 minutes, once a callsign is set), and - only when

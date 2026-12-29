@@ -7,11 +7,13 @@
 # true here cannot be turned off from the command line, so leave it out if you switch it.
 
 # --- Where the audio comes from ---------------------------------------------------------------
-# source = "soundcard"          # soundcard, openwebrx, kiwisdr or file
+# source = "soundcard"          # soundcard, icom, openwebrx, kiwisdr or file
 # device = "USB Audio CODEC"    # sound-card input (`rustyft8 devices`); omit for the default
 # channel = "left"              # left, right or mono
-# host = "some-receiver.example.org"   # openwebrx / kiwisdr
-# port = 8073
+# host = "192.168.1.50"         # icom / openwebrx / kiwisdr
+# port = 8073                   # default 8073; for icom the radio's control port, 50001
+# icom-user = "n0ypr"           # icom: the network user name set on the radio
+# icom-password = "secret"      # icom: its password (keep this file private: chmod 600)
 # freq = 7074                   # dial, kHz (network sources)
 # file = "slot.wav"             # source = "file": looped in real time
 # ft4 = false
@@ -26,9 +28,9 @@
 # cty = "/path/to/cty.dat"      # default: the newer of the built-in copy and ~/.rustyft8/cty.dat
 
 # --- Transmitting -----------------------------------------------------------------------------
-# tx-device = "USB Audio CODEC" # sound-card output to the radio
+# tx-device = "USB Audio CODEC" # sound-card output to the radio (icom: the radio itself)
 # tx-wav = "/tmp/tx"            # or write each transmission to a WAV file here (no radio)
-# rigctld = "localhost:4532"    # Hamlib's rigctld for PTT and the dial; without it, VOX
+# rigctld = "localhost:4532"    # Hamlib's rigctld for PTT and the dial; without it, VOX (icom: CI-V)
 # data-ptt = true               # with rigctld: data PTT, so the radio takes USB audio
 # tx-level = 0.5                # fraction of full scale; keep the radio's ALC at zero
 # hold-tx = false               # start with Hold TX frequency on

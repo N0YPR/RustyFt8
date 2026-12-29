@@ -11,13 +11,16 @@ license.workspace = true
 [features]
 # Live capture from a sound card. Off by default so the crate builds without system audio
 # libraries (useful in CI and for anything that only replays files).
-default = ["soundcard", "kiwisdr", "openwebrx", "web", "pskreporter"]
+default = ["soundcard", "kiwisdr", "openwebrx", "web", "pskreporter", "icom"]
 soundcard = ["dep:cpal"]
 # A KiwiSDR network receiver as an audio source. No extra dependencies: the client speaks
 # just enough WebSocket itself.
 kiwisdr = []
 # An OpenWebRX+ network receiver as an audio source; also dependency-free.
 openwebrx = []
+# Icom radios over the network (IC-705, IC-9700, ...): audio both ways and CI-V, no
+# dependencies.
+icom = []
 # The web interface: an HTTP server with a websocket, for a browser UI (experimental).
 web = ["dep:axum", "dep:tokio", "dep:serde", "dep:serde_json"]
 # PSKReporter: who heard us (HTTPS query), and uploading our decodes (off by default at run time).

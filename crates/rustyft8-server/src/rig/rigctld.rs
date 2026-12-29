@@ -47,6 +47,8 @@ pub enum RigError {
     Rig { code: i32, command: String },
     /// rigctld sent something this client does not understand.
     Protocol(String),
+    /// A radio controlled directly (not through rigctld) failed or refused.
+    Radio(String),
 }
 
 impl std::fmt::Display for RigError {
@@ -55,6 +57,7 @@ impl std::fmt::Display for RigError {
             RigError::Io(e) => write!(f, "rigctld: {e}"),
             RigError::Rig { code, command } => write!(f, "rigctld: {command:?} failed: {} (RPRT {code})", hamlib_error(*code)),
             RigError::Protocol(e) => write!(f, "rigctld: unexpected reply: {e}"),
+            RigError::Radio(e) => write!(f, "{e}"),
         }
     }
 }
