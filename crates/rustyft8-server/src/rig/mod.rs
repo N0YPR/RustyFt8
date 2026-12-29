@@ -7,7 +7,8 @@
 //! * [`RigControl`] is what the station uses: the radio's dial frequency, its antenna tuner,
 //!   and whether it is transmitting. [`Rigctld`] provides it.
 //!
-//! Direct Icom CI-V (no Hamlib needed on the Pi) is planned alongside.
+//! An Icom radio on the network is controlled directly by CI-V instead, with no Hamlib:
+//! see `icom::IcomRig`, which provides [`RigControl`] too.
 
 pub mod rigctld;
 
