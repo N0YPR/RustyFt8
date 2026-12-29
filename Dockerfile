@@ -14,6 +14,14 @@
 # Keep this in step with the toolchain used for development.
 ARG RUST_VERSION=1.100.0
 
+# Node.js builds the web UI (web/, Vite), which the server crate's build.rs runs and embeds.
+# Pinned for the same reason, to the current LTS, from the official image on the same Debian
+# release as the Rust image so the binary's libc matches. (Debian trixie's own nodejs is 20,
+# which is past end of life.)
+ARG NODE_VERSION=24.24.0
+
+FROM node:${NODE_VERSION}-trixie-slim AS node
+
 FROM rust:${RUST_VERSION}-trixie AS ci
 
 # Native build dependencies:
@@ -36,3 +44,10 @@ RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
 RUN rustup component add rustfmt clippy \
     && rustc --version \
     && cargo --version
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && node --version \
+    && npm --version
