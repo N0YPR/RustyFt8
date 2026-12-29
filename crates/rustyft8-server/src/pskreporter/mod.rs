@@ -4,7 +4,7 @@
 //!
 //! * [`query`] - who heard us, from PSKReporter's query API, at most once every five minutes.
 //! * [`uploader`] - send the stations we decode to PSKReporter, as WSJT-X does. Off unless
-//!   asked for (`listen --psk-send`).
+//!   asked for (`server --psk-send`).
 //! * [`ipfix`] - the upload format, ported byte for byte from WSJT-X.
 
 pub mod ipfix;

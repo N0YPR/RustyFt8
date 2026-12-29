@@ -150,7 +150,7 @@ enum Cmd {
         #[arg(long, default_value_t = 4000.0)]
         freq_max: f32,
     },
-    /// List the sound-card devices: inputs for `listen --source soundcard`, outputs for `send --device`.
+    /// List the sound-card devices: inputs for `--source soundcard`, outputs for `send --device`.
     Devices,
     /// Transmit one FT8 message in the next suitable slot (experimental).
     ///
@@ -210,49 +210,33 @@ enum Cmd {
     },
     /// Decode continuously from a live source, printing each decode as it is found.
     ///
+    /// Terminal only; `server` runs the station, with the web UI and transmitting.
+    ///
     /// Examples:
     ///   rustyft8 listen --source openwebrx --host some-receiver.example.org --freq 7074
     ///   rustyft8 listen --source soundcard --device "USB Audio CODEC"
     ///   rustyft8 listen --source kiwisdr --host example.proxy.kiwisdr.com --freq 7074
-    ///   rustyft8 listen --source file --file slot.wav --web 0.0.0.0:8080
     Listen {
-        /// Where the audio comes from: soundcard, openwebrx, kiwisdr or file
-        #[arg(long, default_value = "soundcard")]
-        source: String,
-        /// WAV file for `--source file`, replayed in real time and looped
-        #[arg(long)]
-        file: Option<String>,
-        /// Serve the web UI (waterfall) on this address, e.g. 0.0.0.0:8080 (experimental)
-        #[arg(long)]
-        web: Option<String>,
-        /// Network receiver host name (openwebrx, kiwisdr)
-        #[arg(long, default_value = "")]
-        host: String,
-        /// Network receiver port
-        #[arg(long, default_value_t = 8073)]
-        port: u16,
-        /// Dial frequency in kHz (network sources), e.g. 7074 or 14074
-        #[arg(long, default_value_t = 7074.0)]
-        freq: f64,
-        /// Sound-card device name; omit for the system default
-        #[arg(long)]
-        device: Option<String>,
-        /// Which channel of a stereo device: left, right or mono
-        #[arg(long, default_value = "left")]
-        channel: String,
-        /// FT4 instead of FT8
-        #[arg(long)]
-        ft4: bool,
-        /// Decoding depth 1..3
-        #[arg(short, long, default_value_t = 3)]
-        depth: i32,
-        /// Clock source: system, decodes or audio
-        #[arg(long, default_value = "system")]
-        clock: String,
-        /// Stop after this many seconds (0 = run until interrupted)
-        #[arg(long, default_value_t = 0)]
-        seconds: u64,
-        /// Your callsign: enables transmitting from the web UI (needs --web and --tx-device or --tx-wav)
+        #[command(flatten)]
+        rx: RxArgs,
+    },
+    /// Run the station and serve the web UI that drives it.
+    ///
+    /// Decodes from a source and serves the waterfall, decodes, QSOs, transmitting, rig control
+    /// and PSKReporter to a browser. Open the printed address on a phone or tablet on the same
+    /// network.
+    ///
+    /// Examples:
+    ///   rustyft8 server --source soundcard --device "USB Audio CODEC" --tx-device "USB Audio CODEC" --rigctld localhost --data-ptt
+    ///   rustyft8 server --source openwebrx --host some-receiver.example.org --freq 7074   # receive only
+    ///   rustyft8 server --source file --file slot.wav --call N0YPR --tx-wav /tmp/tx      # no radio
+    Server {
+        #[command(flatten)]
+        rx: RxArgs,
+        /// Address to serve the web UI on (0.0.0.0 for every network interface)
+        #[arg(long, default_value = "0.0.0.0:8080")]
+        web: String,
+        /// Your callsign (else the one last set in the web UI)
         #[arg(long)]
         call: Option<String>,
         /// Your 4-character grid: distances and bearings to other stations, and transmitting
@@ -292,6 +276,44 @@ enum Cmd {
     },
     /// Print the 79 channel tones of a message.
     Tones { message: String },
+}
+
+/// Where the audio comes from and how it is decoded: shared by `listen` and `server`.
+#[derive(clap::Args)]
+struct RxArgs {
+    /// Where the audio comes from: soundcard, openwebrx, kiwisdr or file
+    #[arg(long, default_value = "soundcard")]
+    source: String,
+    /// WAV file for `--source file`, replayed in real time and looped
+    #[arg(long)]
+    file: Option<String>,
+    /// Network receiver host name (openwebrx, kiwisdr)
+    #[arg(long, default_value = "")]
+    host: String,
+    /// Network receiver port
+    #[arg(long, default_value_t = 8073)]
+    port: u16,
+    /// Dial frequency in kHz (network sources), e.g. 7074 or 14074
+    #[arg(long, default_value_t = 7074.0)]
+    freq: f64,
+    /// Sound-card device name; omit for the system default
+    #[arg(long)]
+    device: Option<String>,
+    /// Which channel of a stereo device: left, right or mono
+    #[arg(long, default_value = "left")]
+    channel: String,
+    /// FT4 instead of FT8
+    #[arg(long)]
+    ft4: bool,
+    /// Decoding depth 1..3
+    #[arg(short, long, default_value_t = 3)]
+    depth: i32,
+    /// Clock source: system, decodes or audio
+    #[arg(long, default_value = "system")]
+    clock: String,
+    /// Stop after this many seconds (0 = run until interrupted)
+    #[arg(long, default_value_t = 0)]
+    seconds: u64,
 }
 
 /// Slot parity (0 = :00/:30, 1 = :15/:45) from a WSJT-X style `..._HHMMSS.wav` file name.
@@ -479,16 +501,15 @@ fn main() {
         }
         Cmd::Rig { rigctld, freq, mode } => rig(&rigctld, freq, mode.as_deref()),
         Cmd::UpdateCty => update_cty(),
-        Cmd::Listen {
-            source, file, web, host, port, freq, device, channel, ft4, depth, clock, seconds,
-            call, grid, cty, tx_device, tx_wav, rigctld, data_ptt, tx_level, hold_tx,
+        Cmd::Listen { rx } => listen(&rx, ListenOpts::default()),
+        Cmd::Server {
+            rx, web, call, grid, cty, tx_device, tx_wav, rigctld, data_ptt, tx_level, hold_tx,
             no_psk, psk_minutes, psk_send,
         } => {
             let my_grid = grid.clone();
             let tx = TxOpts { call, grid, device: tx_device, wav: tx_wav, rigctld, data_ptt, level: tx_level, hold_tx };
             let psk = PskOpts { query: !no_psk, minutes: psk_minutes, send: psk_send };
-            let opts = ListenOpts { file: file.as_deref(), web: web.as_deref(), tx, grid: my_grid, cty, psk };
-            listen(&source, &host, port, freq, device.as_deref(), &channel, ft4, depth, &clock, seconds, opts);
+            listen(&rx, ListenOpts { web: Some(web), tx, grid: my_grid, cty, psk });
         }
         Cmd::Tones { message } => {
             let mut ctx = Context::new();
@@ -540,17 +561,19 @@ fn main() {
     }
 }
 
-/// Options of `listen` that the experimental web UI added.
-struct ListenOpts<'a> {
-    file: Option<&'a str>,
-    web: Option<&'a str>,
+/// What `server` adds to `listen`: the web UI, the station and PSKReporter. The default is
+/// none of it, for `listen`.
+#[derive(Default)]
+struct ListenOpts {
+    web: Option<String>,
     tx: TxOpts,
     grid: String,
     cty: Option<String>,
     psk: PskOpts,
 }
 
-/// `listen`'s PSKReporter options.
+/// `server`'s PSKReporter options.
+#[derive(Default)]
 struct PskOpts {
     query: bool,
     minutes: u32,
@@ -579,8 +602,9 @@ fn make_enricher(grid: &str, cty: Option<&str>) -> rustyft8_server::enrich::Enri
     Enricher::new((!grid.is_empty()).then_some(grid), Some(cty))
 }
 
-/// `listen`'s station options: identity (from the command line, else saved by the UI) and the
+/// `server`'s station options: identity (from the command line, else saved by the UI) and the
 /// transmitter, if any.
+#[derive(Default)]
 struct TxOpts {
     call: Option<String>,
     grid: String,
@@ -592,7 +616,7 @@ struct TxOpts {
     hold_tx: bool,
 }
 
-/// Set by Ctrl-C. The first one stops `listen`/`send` cleanly - halting any transmission and
+/// Set by Ctrl-C. The first one stops `listen`/`server`/`send` cleanly - halting any transmission and
 /// unkeying the radio - and a second exits at once.
 static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -782,21 +806,12 @@ fn web_stage(stage: &Stage) -> rustyft8_server::web::DecodeStage {
     }
 }
 
-/// Open the requested audio source and decode from it until interrupted.
-#[allow(clippy::too_many_arguments)]
-fn listen(
-    source: &str,
-    host: &str,
-    port: u16,
-    freq: f64,
-    device: Option<&str>,
-    channel: &str,
-    ft4: bool,
-    depth: i32,
-    clock: &str,
-    seconds: u64,
-    opts: ListenOpts,
-) {
+/// Open the requested audio source and decode from it until interrupted: `listen`, and with
+/// the web UI and station in `opts`, `server`.
+fn listen(rx: &RxArgs, opts: ListenOpts) {
+    let RxArgs { source, file, host, port, freq, device, channel, ft4, depth, clock, seconds } = rx;
+    let (source, host, port, freq, device, channel, ft4, depth, clock, seconds) =
+        (source.as_str(), host.as_str(), *port, *freq, device.as_deref(), channel.as_str(), *ft4, *depth, clock.as_str(), *seconds);
     use rustyft8_server::audio::{
         kiwisdr::{KiwiConfig, KiwiSource},
         openwebrx::{OpenWebRxConfig, OpenWebRxSource},
@@ -859,7 +874,7 @@ fn listen(
             }
         }
         "file" => {
-            let Some(path) = opts.file else {
+            let Some(path) = file else {
                 eprintln!("--source file needs --file");
                 std::process::exit(2);
             };
@@ -894,14 +909,11 @@ fn listen(
 
     eprintln!("listening: {}", src.describe());
     eprintln!("mode: {}  depth: {}  clock: {}", if ft4 { "FT4" } else { "FT8" }, depth, clock);
-    let web = WebTap::start(opts.web);
+    let web = WebTap::start(opts.web.as_deref());
     stop_on_ctrl_c();
     let has_tx = opts.tx.device.is_some() || opts.tx.wav.is_some();
+    // Only `server` has a web UI, and with it the station; `listen` just prints decodes.
     let station = match &web {
-        None if has_tx || opts.tx.call.is_some() => {
-            eprintln!("--call and --tx-device need --web: the station is controlled from the web UI");
-            std::process::exit(2);
-        }
         None => None,
         Some(_) if ft4 && has_tx => {
             eprintln!("transmitting is FT8 only for now");
@@ -939,10 +951,6 @@ fn listen(
                     None
                 }
             }
-        }
-        None if opts.psk.send => {
-            eprintln!("--psk-send needs --web (for the callsign and grid)");
-            std::process::exit(2);
         }
         _ => None,
     };
