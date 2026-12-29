@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: 2026 John Rudolf Lewis (N0YPR)
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod config;
+
 use clap::{Parser, Subcommand};
 use rustyft8::{Decoder, Params};
 use rustyft8::fec::ldpc::encode_with_crc;
@@ -230,7 +232,14 @@ enum Cmd {
     ///   rustyft8 server --source soundcard --device "USB Audio CODEC" --tx-device "USB Audio CODEC" --rigctld localhost --data-ptt
     ///   rustyft8 server --source openwebrx --host some-receiver.example.org --freq 7074   # receive only
     ///   rustyft8 server --source file --file slot.wav --call N0YPR --tx-wav /tmp/tx      # no radio
+    ///
+    /// Every option can also go in a config file, ~/.rustyft8/server.toml (or --config), as
+    /// `tx-device = "USB Audio CODEC"`, `data-ptt = true` and so on; the command line overrides it.
+    #[command(args_override_self = true)]
     Server {
+        /// Read options from this TOML file instead of ~/.rustyft8/server.toml
+        #[arg(long)]
+        config: Option<String>,
         #[command(flatten)]
         rx: RxArgs,
         /// Address to serve the web UI on (0.0.0.0 for every network interface)
@@ -329,7 +338,12 @@ fn slot_parity(path: &str) -> usize {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let args = config::with_config::<Cli>(std::env::args_os().collect(), home.as_deref()).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
+    let cli = Cli::parse_from(args);
     match cli.cmd {
         Cmd::Encode { message, output, freq, dt, amp } => {
             let mut ctx = Context::new();
@@ -503,7 +517,7 @@ fn main() {
         Cmd::UpdateCty => update_cty(),
         Cmd::Listen { rx } => listen(&rx, ListenOpts::default()),
         Cmd::Server {
-            rx, web, call, grid, cty, tx_device, tx_wav, rigctld, data_ptt, tx_level, hold_tx,
+            config: _, rx, web, call, grid, cty, tx_device, tx_wav, rigctld, data_ptt, tx_level, hold_tx,
             no_psk, psk_minutes, psk_send,
         } => {
             let my_grid = grid.clone();

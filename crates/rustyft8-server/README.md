@@ -182,6 +182,17 @@ rustyft8 server --source file --file slot.wav --call N0YPR --tx-wav /tmp/tx   # 
 
 Ctrl-C halts any transmission and unkeys the radio before exiting (a second Ctrl-C forces it).
 
+Every option can live in a config file instead: `~/.rustyft8/server.toml`, or `--config PATH`.
+Keys are the option names (`tx-device = "USB Audio CODEC"`, `data-ptt = true`), and anything typed
+on the command line overrides the file.
+[`server.example.toml`](../rustyft8-cli/server.example.toml) lists them all:
+
+```sh
+mkdir -p ~/.rustyft8 && cp crates/rustyft8-cli/server.example.toml ~/.rustyft8/server.toml
+rustyft8 server                    # everything from the file
+rustyft8 server --tx-level 0.2     # the file, with one option changed
+```
+
 ## `tx` - transmitting (experimental)
 
 Turns "send this message in that slot" into keyed audio at the right moment:
