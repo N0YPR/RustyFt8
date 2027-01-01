@@ -97,6 +97,19 @@ test("the radio's password is never shown, and is sent only when changed", async
   await expect(page.locator("button.ident")).toContainText("K1ABC");
 });
 
+test("a WebSDR is chosen by pasting its page's address", async ({ page, station }) => {
+  const menu = await open(page);
+  await menu.getByLabel("Audio from").selectOption("websdr");
+  await menu.getByLabel("WebSDR address, or paste its page's URL").fill("http://websdr2.sdrutah.org:8902/index1a.html?tune=14290usb");
+  await menu.getByLabel("Dial, kHz").fill("14074");
+  await expect(menu.getByLabel("Port", { exact: true })).toHaveAttribute("placeholder", "0: 8901");
+  await menu.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => station.settings.radio).toMatchObject({ source: "websdr", host: "websdr2.sdrutah.org", port: 8902, freq: 14074 });
+  await expect(menu.getByLabel("WebSDR address, or paste its page's URL")).toHaveValue("websdr2.sdrutah.org");
+  await expect(menu.getByLabel("Port", { exact: true })).toHaveValue("8902");
+  await expect(menu.getByTestId("radio-status")).toHaveText("Working: listening to websdr websdr2.sdrutah.org");
+});
+
 test("a change that needs a restart says so", async ({ page, station }) => {
   const menu = await open(page);
   await menu.getByLabel("Serve the web UI on").fill("0.0.0.0:9090");

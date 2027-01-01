@@ -272,7 +272,7 @@ impl WebSocket {
                 .set_read_timeout(Some(Duration::from_millis(250)))
                 .map_err(|e| AudioError::Open(e.to_string()))?;
             let mut ws = WebSocket { stream, buf: Vec::new() };
-            match handshake::request(&mut ws.stream, &host, port, &path)? {
+            match handshake::request(&mut ws.stream, &host, port, &path, &[])? {
                 handshake::Handshake::Upgraded => return Ok(ws),
                 handshake::Handshake::Redirected(r) => {
                     host = r.host;

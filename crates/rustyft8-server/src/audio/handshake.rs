@@ -38,14 +38,16 @@ pub(super) fn request(
     host: &str,
     port: u16,
     path: &str,
+    extra: &[(&str, &str)],
 ) -> Result<Handshake, AudioError> {
+    let extra: String = extra.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
     let req = format!(
         "GET {path} HTTP/1.1\r\n\
          Host: {host}:{port}\r\n\
          Upgrade: websocket\r\n\
          Connection: Upgrade\r\n\
          Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-         Sec-WebSocket-Version: 13\r\n\r\n"
+         Sec-WebSocket-Version: 13\r\n{extra}\r\n"
     );
     stream
         .write_all(req.as_bytes())

@@ -80,10 +80,11 @@ const outputs = computed(() => props.conn.state.devices?.outputs ?? []);
 
 const SOURCES = [
   ["soundcard", "Sound card"], ["icom", "Icom on the network"], ["openwebrx", "OpenWebRX receiver"],
-  ["kiwisdr", "KiwiSDR receiver"], ["file", "Recording (WAV file)"],
+  ["kiwisdr", "KiwiSDR receiver"], ["websdr", "WebSDR receiver"], ["file", "Recording (WAV file)"],
 ];
 const src = computed(() => form.value.radio?.source);
-const networked = computed(() => ["icom", "openwebrx", "kiwisdr"].includes(src.value));
+const networked = computed(() => ["icom", "openwebrx", "kiwisdr", "websdr"].includes(src.value));
+const PORTS = { icom: "0: 50001", websdr: "0: 8901" };
 
 // Where transmit audio goes: one choice over [transmit] device and wav.
 const output = computed({
@@ -161,12 +162,13 @@ async function setPassword() {
               </select>
             </template>
             <template v-if="networked">
-              <label for="s-host">{{ src === "icom" ? "Radio's address" : "Receiver's address" }}</label>
-              <input id="s-host" v-model="form.radio.host" class="form-control form-control-sm" :class="{ bad: err('radio.host') }" placeholder="192.168.1.50" autocapitalize="off">
+              <label for="s-host">{{ src === "icom" ? "Radio's address" : src === "websdr" ? "WebSDR address, or paste its page's URL" : "Receiver's address" }}</label>
+              <input id="s-host" v-model="form.radio.host" class="form-control form-control-sm" :class="{ bad: err('radio.host') }"
+                :placeholder="src === 'websdr' ? 'http://websdr.example.org:8901/' : '192.168.1.50'" autocapitalize="off" inputmode="url">
               <small v-if="err('radio.host')" class="why">{{ err("radio.host") }}</small>
               <label for="s-port">Port</label>
               <input id="s-port" v-model.number="form.radio.port" type="number" min="0" max="65535" class="form-control form-control-sm"
-                :placeholder="src === 'icom' ? '0: 50001' : '0: 8073'">
+                :placeholder="PORTS[src] ?? '0: 8073'">
             </template>
             <template v-if="src === 'icom'">
               <label for="s-user">Network user (set on the radio)</label>
@@ -179,7 +181,7 @@ async function setPassword() {
               </div>
               <input v-else id="s-rpw" v-model="radioPassword" type="password" class="form-control form-control-sm" autocomplete="off">
             </template>
-            <template v-if="src === 'openwebrx' || src === 'kiwisdr'">
+            <template v-if="src === 'openwebrx' || src === 'kiwisdr' || src === 'websdr'">
               <label for="s-freq">Dial, kHz</label>
               <input id="s-freq" v-model.number="form.radio.freq" type="number" step="any" class="form-control form-control-sm" :class="{ bad: err('radio.freq') }">
               <small v-if="err('radio.freq')" class="why">{{ err("radio.freq") }}</small>

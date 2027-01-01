@@ -114,7 +114,7 @@ export class FakeStation {
     const e = (section, field, message) => errors.push({ section, field, message });
     if (n.station.grid && !/^[A-R]{2}[0-9]{2}([A-X]{2})?$/i.test(n.station.grid)) e("station", "grid", `"${n.station.grid}" is not a grid square (4 or 6 characters, e.g. DN70 or DN70LQ)`);
     const r = n.radio;
-    if (["icom", "openwebrx", "kiwisdr"].includes(r.source) && !String(r.host).trim()) e("radio", "host", `${r.source} needs the host name or address`);
+    if (["icom", "openwebrx", "kiwisdr", "websdr"].includes(r.source) && !String(r.host).trim()) e("radio", "host", `${r.source} needs the host name or address`);
     if (r.source === "icom" && !String(r.user).trim()) e("radio", "user", "an Icom needs the network user name set on the radio");
     if (r.source === "file" && !String(r.file).trim()) e("radio", "file", "give the WAV file to replay");
     const t = n.transmit;
@@ -133,6 +133,9 @@ export class FakeStation {
       for (const [k, v] of Object.entries(fields)) if (k !== "password" && k !== "password_set") next[section][k] = v;
     }
     next.station.call = String(next.station.call).trim().toUpperCase();
+    // A receiver's page pasted as its address: the host, and its port (as the server does).
+    const m = /^(?:[a-z]+:\/\/)?([^/:?#]+)(?::(\d+))?/i.exec(String(next.radio.host).trim());
+    if (m) { next.radio.host = m[1]; if (m[2]) next.radio.port = Number(m[2]); }
     next.station.grid = String(next.station.grid).trim().toUpperCase();
     const errors = this.checkSettings(next);
     const idChanged = next.station.call !== this.settings.station.call || next.station.grid !== this.settings.station.grid;
@@ -157,7 +160,7 @@ export class FakeStation {
       // The radio stack reconnects: connecting, then working (or not, for an address that is
       // not there).
       const r = next.radio;
-      const what = r.source === "file" ? `file ${r.file}` : ["icom", "openwebrx", "kiwisdr"].includes(r.source) ? `${r.source} ${r.host}` : r.source;
+      const what = r.source === "file" ? `file ${r.file}` : ["icom", "openwebrx", "kiwisdr", "websdr"].includes(r.source) ? `${r.source} ${r.host}` : r.source;
       this.status = { radio: { state: "connecting", detail: what }, transmit: { state: "off" } };
       this.broadcast(this.settingsMsg());
       setTimeout(() => {
