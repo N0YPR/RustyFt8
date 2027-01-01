@@ -8,18 +8,33 @@
 //
 //   test.use({ stationOpts: { call: "" } });   // a fresh server: no callsign yet
 //   test.use({ open: false });                  // don't load the page (to set things up first)
+//   test.use({ auth: { password: "correct horse" } }); // a server with a login (mock/auth.js);
+//                                               // `station.auth` is the fake. Default: no login.
 
 import { test as base, expect } from "@playwright/test";
 import { FakeStation } from "../mock/station.js";
+import { FakeAuth, isAuthPath } from "../mock/auth.js";
 
 export const test = base.extend({
   stationOpts: [{}, { option: true }],
   open: [true, { option: true }],
-  station: async ({ page, stationOpts, open }, use) => {
+  auth: [null, { option: true }],
+  station: async ({ page, stationOpts, open, auth }, use) => {
     const station = new FakeStation(stationOpts);
     station.connections = 0;
     station.routes = [];
+    station.auth = new FakeAuth(auth);
+    await page.route((url) => isAuthPath(url.pathname), async (route) => {
+      const req = route.request();
+      let body = null;
+      try { body = req.postDataJSON(); } catch { /* none */ }
+      const a = station.auth.answer(req.method(), new URL(req.url()).pathname, body);
+      if (!a) return route.fulfill({ status: 404, body: "" });
+      await route.fulfill({ status: a.status, contentType: "application/json", body: JSON.stringify(a.body) });
+    });
     await page.routeWebSocket("**/ws", (ws) => {
+      // Refused without a session, as the server answers 401.
+      if (!station.auth.allows()) return ws.close({ code: 1008, reason: "log in first" });
       station.connections++;
       station.routes.push(ws);
       const client = station.connect((m) => ws.send(m instanceof Uint8Array ? Buffer.from(m) : JSON.stringify(m)));
@@ -28,7 +43,7 @@ export const test = base.extend({
     });
     if (open) {
       await page.goto("/");
-      await expect(page.getByTitle("connected", { exact: true })).toBeVisible();
+      if (station.auth.allows()) await expect(page.getByTitle("connected", { exact: true })).toBeVisible();
     }
     await use(station);
   },

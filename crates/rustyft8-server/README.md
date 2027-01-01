@@ -205,6 +205,26 @@ detached, so the radio is unkeyed (and an Icom logged out) before anything is re
 
 Ctrl-C halts any transmission and unkeys the radio before exiting (a second Ctrl-C forces it).
 
+### Logging in
+
+The web UI asks for the station's password; without a session the server refuses the
+websocket, so nobody on the network can watch or key the radio without it. On a new server the
+first browser to open the page chooses the password (the server's log says so), or set it in a
+terminal while the server is stopped:
+
+```sh
+rustyft8 password        # asks twice; keeps only its Argon2 hash in server.toml
+```
+
+A logged-in browser stays logged in for 30 days (a signed cookie, so restarts don't matter).
+Changing the password, from the web UI or with `rustyft8 password`, logs every other browser
+out. Five wrong passwords from one address within a minute and it waits 30 s. The websocket
+also refuses pages from other sites, and the cookie is `HttpOnly` and `SameSite=Strict`.
+
+This is plain HTTP, so on a network you don't trust the password could be overheard; HTTPS is
+not supported yet. `auth` has the hashing and tokens; the routes are described at the top of
+`web.rs`.
+
 ## `tx` - transmitting (experimental)
 
 Turns "send this message in that slot" into keyed audio at the right moment:

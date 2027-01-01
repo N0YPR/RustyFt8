@@ -10,18 +10,25 @@
 //   npm run mock                 # http://localhost:5173
 //   MOCK_CALL= npm run mock      # start without a callsign, as a fresh server does
 //   MOCK_PORT=8099               # where the fake websocket listens (vite proxies /ws to it)
+//   MOCK_PASSWORD=secret123 npm run mock   # a login, with this password
+//   MOCK_PASSWORD= npm run mock            # a new server: the first browser chooses one
 
 import { WebSocketServer } from "ws";
 import { createServer } from "vite";
 import { FakeStation } from "./station.js";
 import { rowBins, spots, txRowBins } from "./sample.js";
 import { Band } from "./band.js";
+import { FakeAuth, isAuthPath } from "./auth.js";
 
 const port = Number(process.env.MOCK_PORT || 8099);
 const station = new FakeStation({ call: process.env.MOCK_CALL ?? "N0YPR", grid: process.env.MOCK_GRID ?? "DN70" });
 
+const pw = process.env.MOCK_PASSWORD;
+const auth = new FakeAuth(pw === undefined ? null : pw === "" ? { setup: true } : { password: pw });
+
 const wss = new WebSocketServer({ host: "127.0.0.1", port, path: "/ws" });
 wss.on("connection", (ws) => {
+  if (!auth.allows()) return ws.close(1008, "log in first");
   const send = (m) => ws.readyState === ws.OPEN && ws.send(m instanceof Uint8Array ? m : JSON.stringify(m));
   const client = station.connect(send);
   ws.on("message", (data, binary) => { if (!binary) client.message(data.toString()); });
@@ -71,7 +78,26 @@ report();
 setInterval(report, 5 * 60 * 1000);
 
 process.env.RUSTYFT8_SERVER = `127.0.0.1:${port}`;
-const vite = await createServer({ configFile: new URL("../vite.config.js", import.meta.url).pathname });
+// The login, answered by the fake (one "browser": whoever logs in, everyone is).
+const authRoutes = {
+  name: "fake-auth",
+  configureServer(server) {
+    server.middlewares.use((req, res, next) => {
+      const path = new URL(req.url, "http://x").pathname;
+      if (!isAuthPath(path)) return next();
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        let body = null;
+        try { body = raw ? JSON.parse(raw) : null; } catch { /* none */ }
+        const a = auth.answer(req.method, path, body) ?? { status: 404, body: {} };
+        res.writeHead(a.status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(a.body));
+      });
+    });
+  },
+};
+const vite = await createServer({ configFile: new URL("../vite.config.js", import.meta.url).pathname, plugins: [authRoutes] });
 await vite.listen();
 vite.printUrls();
 console.log(`  fake RustyFT8 server on ws://127.0.0.1:${port}/ws (callsign ${station.qso.my_call || "unset"})`);

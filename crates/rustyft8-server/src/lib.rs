@@ -32,6 +32,8 @@ pub mod web;
 pub mod settings;
 #[cfg(feature = "web")]
 pub mod run;
+#[cfg(feature = "web")]
+pub mod auth;
 pub mod tx;
 pub mod drive;
 pub mod rig;

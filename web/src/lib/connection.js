@@ -8,6 +8,7 @@
 // listeners instead, so they never pass through Vue's reactivity.
 
 import { reactive } from "vue";
+import { authState } from "./auth.js";
 
 export function createConnection(url = defaultUrl()) {
   const state = reactive({
@@ -32,6 +33,7 @@ export function createConnection(url = defaultUrl()) {
   const decodeListeners = new Set();
   let ws = null;
   let backoff = 1000;
+  let closed = false;
   let rows = 0;
   let rowsAt = performance.now();
 
@@ -44,7 +46,14 @@ export function createConnection(url = defaultUrl()) {
     };
     ws.onclose = () => {
       state.connected = false;
-      setTimeout(connect, backoff);
+      if (closed) return;
+      // Refused for want of a session (logged out, or the password changed elsewhere): the
+      // page goes back to the password screen instead of retrying.
+      authState().then((s) => {
+        if (closed) return;
+        if (s === "login" || s === "setup") window.dispatchEvent(new Event("rustyft8-auth"));
+        else setTimeout(connect, backoff);
+      });
       backoff = Math.min(backoff * 2, 10000);
     };
     ws.onmessage = (ev) => {
@@ -119,6 +128,11 @@ export function createConnection(url = defaultUrl()) {
     state,
     setFreq,
     send,
+    /** Close for good (the page is going to the password screen). */
+    close() {
+      closed = true;
+      ws?.close();
+    },
     onRow(f) { rowListeners.add(f); return () => rowListeners.delete(f); },
     onDecodes(f) { decodeListeners.add(f); return () => decodeListeners.delete(f); },
   };
