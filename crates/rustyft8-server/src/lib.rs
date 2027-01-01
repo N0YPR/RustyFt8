@@ -30,6 +30,8 @@ pub mod waterfall;
 pub mod web;
 #[cfg(feature = "web")]
 pub mod settings;
+#[cfg(feature = "web")]
+pub mod run;
 pub mod tx;
 pub mod drive;
 pub mod rig;

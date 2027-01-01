@@ -114,3 +114,19 @@ fn slot_boundary_inside_a_chunk_is_split() {
     let starts: Vec<f64> = ev.iter().map(|e| e.slot_start).collect();
     assert_eq!(starts, vec![t0, t0, t0 + 15.0, t0 + 15.0]);
 }
+
+#[test]
+fn a_restart_drops_the_slot_under_way_and_decodes_the_next() {
+    let a = slot_audio(3);
+    let b = slot_audio(4);
+    let mut sd = StreamDecoder::new(Params::default());
+    let t0 = 1_700_000_100.0 - (1_700_000_100.0f64 % 15.0);
+    // Half a slot from one source, then another source takes over mid-slot.
+    let mut got = sd.push(&a[..6 * 12000], t0);
+    sd.restart();
+    got.extend(sd.push(&a[9 * 12000..], t0 + 9.0)); // the rest of slot 0, from the new source
+    got.extend(sd.push(&b, t0 + 15.0));
+    got.extend(sd.flush());
+    assert!(got.iter().all(|e| e.slot_start == t0 + 15.0), "the interrupted slot gives nothing: {:?}", got.iter().map(|e| e.slot_start).collect::<Vec<_>>());
+    assert!(got.iter().map(|e| e.decodes.len()).sum::<usize>() >= 4);
+}

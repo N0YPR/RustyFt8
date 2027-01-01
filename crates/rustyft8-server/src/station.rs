@@ -82,6 +82,16 @@ pub struct QsoState {
     pub raw: Option<String>,
 }
 
+/// Drop `shared` once the thread that also holds it has let go (it checks every 50 ms), so
+/// what it owns is closed by the time this returns; after 3 s, drop it anyway.
+fn release<T>(shared: Arc<T>) {
+    let t = std::time::Instant::now();
+    while Arc::strong_count(&shared) > 1 && t.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(shared);
+}
+
 /// Keeps a new callsign and grid: [`Station::on_identity`].
 type IdentityHook = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 
@@ -166,6 +176,10 @@ struct Inner {
     tone: bool,
     atu_tuning: bool,
     runner: Option<Arc<TxRunner>>,
+    /// Bumped whenever the runner or the rig is attached or detached: each one's thread stops
+    /// once it is no longer the current one.
+    runner_gen: u64,
+    rig_gen: u64,
     dial: Option<u64>,
     /// Rig control, if any. Its own lock: rig I/O never holds up the station.
     rig: Option<Arc<Mutex<Box<dyn RigControl>>>>,
@@ -218,6 +232,8 @@ impl Station {
                 tone: false,
                 atu_tuning: false,
                 runner: None,
+                runner_gen: 0,
+                rig_gen: 0,
                 dial: None,
                 rig: None,
                 identity_hook: None,
@@ -239,27 +255,57 @@ impl Station {
 
     /// Hand over the runner driving this station's scheduler: needed for [`halt`](Self::halt)
     /// to cut a transmission short, and for transmissions to be reported.
+    ///
+    /// Replaces (and so stops) a runner attached before.
     pub fn attach_runner(&self, runner: TxRunner) {
+        self.detach_runner();
         let runner = Arc::new(runner);
-        let level = self.with(|i| {
+        let (level, gen) = self.with(|i| {
             i.runner = Some(runner.clone());
-            i.tx_level
+            i.runner_gen += 1;
+            (i.tx_level, i.runner_gen)
         });
         runner.set_level(level);
-        // Forward the runner's events until the station is gone. This thread holds the station
-        // only weakly, so dropping every clone of it lets the runner go too (which unkeys).
+        // Forward the runner's events until it is detached or the station is gone. This thread
+        // holds the station only weakly, so dropping every clone of it lets the runner go too
+        // (which unkeys).
         let weak: Weak<Mutex<Inner>> = Arc::downgrade(&self.inner);
         let (emit, clock) = (self.emit.clone(), self.clock.clone());
         std::thread::Builder::new()
             .name("station-tx-events".into())
             .spawn(move || loop {
-                let ev = runner.next_event(Duration::from_millis(200));
+                let ev = runner.next_event(Duration::from_millis(50));
                 let Some(inner) = weak.upgrade() else { return };
+                if inner.lock().unwrap().runner_gen != gen {
+                    return;
+                }
                 if let Some(ev) = ev {
                     Station { inner, emit: emit.clone(), clock: clock.clone() }.on_tx_event(ev);
                 }
             })
             .expect("spawn station thread");
+    }
+
+    /// Stop transmitting through the attached runner and let it go: what it was sending is cut,
+    /// Enable TX goes off, and by the time this returns the radio is unkeyed and the runner's
+    /// audio output and PTT are closed (so a new connection to the same radio can be made).
+    /// Nothing can transmit until another runner is attached.
+    pub fn detach_runner(&self) {
+        let runner = self.with(|i| {
+            let r = i.runner.take()?;
+            i.runner_gen += 1;
+            i.auto_stop.store(true, Ordering::SeqCst);
+            i.enabled = false;
+            i.raw = None;
+            i.engine.stop_tx();
+            i.current = None;
+            i.tone = false;
+            Some(r)
+        });
+        if let Some(r) = runner {
+            r.halt();
+            release(r);
+        }
     }
 
     /// Report a dial frequency that cannot be changed from here (a network receiver's).
@@ -274,12 +320,17 @@ impl Station {
     ///
     /// A rig that reports meters has them read every [`METER_POLL`] as well, each reading
     /// sent as [`StationEvent::Meters`].
+    ///
+    /// Replaces (and so stops polling) a rig attached before.
     pub fn attach_rig(&self, rig: Box<dyn RigControl>, poll: Duration) {
+        self.detach_rig();
         let kinds = rig.meter_kinds();
         let ctl = Arc::new(Mutex::new(rig));
-        self.with(|i| {
+        let gen = self.with(|i| {
             i.rig = Some(ctl.clone());
             i.meter_kinds = kinds.clone();
+            i.rig_gen += 1;
+            i.rig_gen
         });
         self.read_dial(&ctl);
         let weak: Weak<Mutex<Inner>> = Arc::downgrade(&self.inner);
@@ -291,7 +342,17 @@ impl Station {
                 let mut since_dial = Duration::ZERO;
                 let mut last: Option<Vec<MeterReading>> = None;
                 loop {
-                    std::thread::sleep(tick);
+                    // Sleep in short steps, so a detach is noticed soon.
+                    let mut slept = Duration::ZERO;
+                    while slept < tick {
+                        let step = Duration::from_millis(50).min(tick - slept);
+                        std::thread::sleep(step);
+                        slept += step;
+                        match weak.upgrade() {
+                            Some(inner) if inner.lock().unwrap().rig_gen == gen => {}
+                            _ => return,
+                        }
+                    }
                     let Some(inner) = weak.upgrade() else { return };
                     let st = Station { inner, emit: emit.clone(), clock: clock.clone() };
                     since_dial += tick;
@@ -312,12 +373,33 @@ impl Station {
             .expect("spawn dial thread");
     }
 
+    /// Let go of rig control: the dial becomes unknown and the meters go. By the time this
+    /// returns the rig is no longer polled and its connection is closed.
+    pub fn detach_rig(&self) {
+        let ctl = self.with(|i| {
+            let c = i.rig.take()?;
+            i.rig_gen += 1;
+            i.meter_kinds.clear();
+            i.dial = None;
+            i.atu_tuning = false;
+            Some(c)
+        });
+        if let Some(c) = ctl {
+            release(c);
+        }
+    }
+
+    /// Forget the dial frequency (a receiver that is gone).
+    pub fn clear_dial(&self) {
+        self.with(|i| i.dial = None);
+    }
+
     /// Tune the radio's dial, Hz, and report what it reads back. Needs rig control.
     pub fn set_dial(&self, hz: f64) -> Result<(), String> {
         if !hz.is_finite() || hz <= 0.0 {
             return Err(format!("{hz} Hz is not a dial frequency"));
         }
-        let ctl = self.inner.lock().unwrap().rig.clone().ok_or("no rig control: start the server with --rigctld to change the dial")?;
+        let ctl = self.inner.lock().unwrap().rig.clone().ok_or("no rig control: the radio's dial cannot be changed from here")?;
         ctl.lock().unwrap().set_dial(hz).map_err(|e| e.to_string())?;
         let before = self.state();
         self.read_dial(&ctl);
@@ -883,6 +965,9 @@ trait EngineEvents {
 impl EngineEvents for () {}
 impl EngineEvents for Option<Arc<TxRunner>> {}
 impl EngineEvents for f32 {}
+impl EngineEvents for u64 {}
+impl EngineEvents for (f32, u64) {}
+impl EngineEvents for Option<Arc<Mutex<Box<dyn RigControl>>>> {}
 impl EngineEvents for Option<(Option<Arc<TxRunner>>, f32)> {}
 impl EngineEvents for (Option<Arc<TxRunner>>, Option<PathBuf>, DriveLevels) {}
 impl EngineEvents for Vec<QsoEvent> {
