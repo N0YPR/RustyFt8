@@ -228,3 +228,72 @@ fn settings_that_apply_at_once_and_settings_that_are_refused() {
     assert!(s.apply(web).unwrap()[0].contains("restart"));
     s.stop();
 }
+
+/// The next text message of `kind`, skipping the rest.
+fn next_of(ws: &mut Ws, kind: &str) -> serde_json::Value {
+    let t = Instant::now();
+    loop {
+        assert!(t.elapsed() < Duration::from_secs(10), "no {kind} message");
+        match ws.read() {
+            Ok(tungstenite::Message::Text(m)) => {
+                let v: serde_json::Value = serde_json::from_str(m.as_str()).unwrap();
+                if std::env::var("DEBUG_WS").is_ok() {
+                    eprintln!("WS {}", &m.as_str()[..m.len().min(150)]);
+                }
+                if v["type"] == kind {
+                    return v;
+                }
+            }
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+#[test]
+fn the_settings_menu_reads_and_changes_the_settings_over_the_websocket() {
+    let dir = Dir::new("menu");
+    let file = dir.path("a.wav");
+    recording(&file, "CQ K1ABC FN42");
+    let s = server(&dir, &file, |s| s.radio.password = "radio secret".into());
+    let mut ws = connect(&s);
+    // On connect: the settings, without a secret in them, and the radio's status.
+    let m = next_of(&mut ws, "settings");
+    let text = m.to_string();
+    assert!(!text.contains("radio secret") && !text.contains("argon2") && !text.contains("session-secret"), "{text}");
+    assert_eq!(m["settings"]["radio"]["password_set"], true);
+    assert_eq!(m["settings"]["radio"]["source"], "file");
+
+    // A change: saved, put into effect, and sent to every client.
+    ws.send(tungstenite::Message::text(r#"{"type":"save_settings","settings":{"decode":{"depth":2},"station":{"call":"k1abc"}}}"#)).unwrap();
+    assert_eq!(next_of(&mut ws, "settings_saved")["notes"], serde_json::json!([]));
+    let m = next_of(&mut ws, "settings");
+    assert_eq!((m["settings"]["decode"]["depth"].as_i64(), m["settings"]["station"]["call"].as_str()), (Some(2), Some("K1ABC")));
+    assert_eq!(s.station().my_call(), "K1ABC");
+    assert_eq!(s.settings().radio.password, "radio secret", "kept, though never sent");
+
+    // Not acceptable: every reason, nothing changed.
+    ws.send(tungstenite::Message::text(r#"{"type":"save_settings","settings":{"radio":{"source":"icom"},"decode":{"depth":7}}}"#)).unwrap();
+    let e = next_of(&mut ws, "settings_error");
+    let fields: Vec<_> = e["errors"].as_array().unwrap().iter().map(|x| format!("{}.{}", x["section"].as_str().unwrap(), x["field"].as_str().unwrap())).collect();
+    assert_eq!(fields, ["radio.host", "radio.user", "decode.depth"]);
+    assert_eq!(s.settings().decode.depth, 2);
+
+    // A new radio: its status reaches the menu as it connects.
+    let b = dir.path("b.wav");
+    recording(&b, "CQ W9XYZ EN52");
+    ws.send(tungstenite::Message::text(format!(r#"{{"type":"save_settings","settings":{{"radio":{{"file":{:?}}}}}}}"#, b.display().to_string()))).unwrap();
+    let t = Instant::now();
+    loop {
+        let m = next_of(&mut ws, "settings");
+        if m["status"]["radio"]["state"] == "ok" && m["status"]["radio"]["detail"].as_str().unwrap().contains("b.wav") {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10));
+    }
+    ws.send(tungstenite::Message::text(r#"{"type":"list_devices"}"#)).unwrap();
+    let d = next_of(&mut ws, "devices");
+    assert!(d["inputs"].is_array() && d["outputs"].is_array());
+    s.stop();
+}

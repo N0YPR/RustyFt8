@@ -21,6 +21,7 @@ import FreqBar from "./components/FreqBar.vue";
 import WaterfallSettings from "./components/WaterfallSettings.vue";
 import GlobeSettings from "./components/GlobeSettings.vue";
 import IdentityDialog from "./components/IdentityDialog.vue";
+import SettingsView from "./components/SettingsView.vue";
 import Notices from "./components/Notices.vue";
 
 const props = defineProps({
@@ -33,6 +34,7 @@ const store = createDecodeStore(conn);
 const settings = createSettings();
 const showSettings = ref(false);
 const showIdentity = ref(false);
+const showMenu = ref(false);
 const station = computed(() => conn.state.station);
 const myCall = computed(() => station.value?.qso?.my_call ?? "");
 
@@ -89,6 +91,7 @@ const pick = (d) => conn.setFreq("rx", d.freq);
       <span v-if="station?.transmitting" class="tx-pill">TX</span>
       <span class="status">{{ status }}</span>
       <span class="clock">{{ clock ? utc(clock) : "--:--:--" }}</span>
+      <button type="button" class="gear menu" aria-label="Settings" title="Settings" @click="showMenu = true">☰</button>
       <!-- Settings for whichever the top pane shows: the waterfall or the globe. -->
       <button type="button" class="gear" :class="{ on: showSettings }" :aria-label="`${settings.panel} settings`"
         :aria-expanded="showSettings" @click="showSettings = !showSettings">⚙</button>
@@ -104,9 +107,6 @@ const pick = (d) => conn.setFreq("rx", d.freq);
     <template v-if="showSettings">
       <GlobeSettings v-if="settings.panel === 'globe'" :settings="settings" />
       <WaterfallSettings v-else :settings="settings" />
-      <div v-if="props.logout" class="account">
-        <button type="button" class="btn btn-sm btn-outline-secondary" @click="props.logout()">Log out</button>
-      </div>
     </template>
 
     <main class="app-main">
@@ -138,6 +138,7 @@ const pick = (d) => conn.setFreq("rx", d.freq);
 
     <FreqBar :conn="conn" />
     <IdentityDialog v-if="showIdentity" :conn="conn" @close="showIdentity = false" />
+    <SettingsView v-if="showMenu" :conn="conn" :display="settings" :logout="props.logout" @close="showMenu = false" />
     <Notices :notices="conn.state.notices" />
   </div>
 </template>
@@ -145,8 +146,6 @@ const pick = (d) => conn.setFreq("rx", d.freq);
 <style scoped>
 .app { display: flex; flex-direction: column; height: 100dvh; overflow: hidden;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
-.account { display: flex; justify-content: flex-end; padding: 6px 12px; background: var(--rf-panel);
-  border-bottom: 1px solid var(--bs-border-color); }
 .app-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--rf-panel); }
 .app-head h1 { font-size: 15px; margin: 0; font-weight: 600; }
 .ident, .dial { background: none; border: 1px solid var(--bs-border-color); border-radius: 6px; padding: 1px 7px;

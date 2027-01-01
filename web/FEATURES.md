@@ -23,16 +23,39 @@ The station asks for its password before showing anything: the server refuses th
 without a session. On a new server the first browser to open the page chooses the password
 (twice, at least 8 characters); after that every browser logs in with it, and stays logged in
 for 30 days. Five wrong passwords from one address and it must wait half a minute. **Log out**
-is in the settings (⚙). If the session ends while the page is open (the password was changed
+is in the settings menu (☰). If the session ends while the page is open (the password was changed
 from another browser), the page goes back to the password screen instead of retrying. A server
 without a login (older ones) opens straight away.
 
 - [asks the first browser to choose a password, twice, and then connects](tests/login.spec.js#L13)
 - [asks for it, says when it is wrong, and connects with the right one](tests/login.spec.js#L37)
 - [after too many wrong passwords it says to wait](tests/login.spec.js#L49)
-- [Log out, in the settings, goes back to the password screen](tests/login.spec.js#L62)
+- [Log out, in the settings menu, goes back to the password screen](tests/login.spec.js#L62)
 - [when the session ends elsewhere, the page asks for the password again](tests/login.spec.js#L72)
 - [a server without a login opens straight away, with no Log out](tests/login.spec.js#L86)
+
+## Settings menu
+
+**☰** in the header opens the station's settings: everything in the server's `server.toml`, by
+section (Station, Radio, Transmit, Decoding and clock, PSKReporter, Web access), and this
+device's display settings. Change anything and **Save**: the server checks it all, saves it, and
+puts it into effect: a new radio or transmitter connects without a restart, and the status at
+the top of the Radio and Transmit sections shows it connecting, working, or the problem (the
+server keeps trying). What the server refuses is shown next to the setting, and nothing is
+changed; **Discard** puts the form back. Each audio source asks only for what it needs, and
+sound cards are chosen from the ones the server has. The radio's network password is never
+shown: only whether it is set, and a new one is sent only when changed. A change that needs a
+restart (where the web UI is served) says so. With a login, the web password is changed here,
+and Log out is here.
+
+- [the menu shows the server's settings and how the radio is doing](tests/settings.spec.js#L13)
+- [a new radio is saved and connected without a restart, its status shown as it goes](tests/settings.spec.js#L28)
+- [what the server refuses is shown next to the setting, and nothing changes](tests/settings.spec.js#L50)
+- [a radio that cannot be reached shows why, and the server keeps trying](tests/settings.spec.js#L64)
+- [each source asks for what it needs](tests/settings.spec.js#L71)
+- [the radio's password is never shown, and is sent only when changed](tests/settings.spec.js#L84)
+- [a change that needs a restart says so](tests/settings.spec.js#L100)
+- [the password can be changed, and Log out is here](tests/settings.spec.js#L110)
 
 ## Connection
 
