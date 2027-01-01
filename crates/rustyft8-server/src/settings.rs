@@ -282,6 +282,52 @@ impl Settings {
     }
 }
 
+impl Settings {
+    /// What the web UI is shown: every setting except the secrets. The radio's password is
+    /// replaced by `radio.password_set`; the web password's hash and the session secret are
+    /// left out (the password changes through the login, not here).
+    pub fn to_public(&self) -> serde_json::Value {
+        let mut v = serde_json::to_value(self).expect("settings serialise");
+        let set = !self.radio.password.is_empty();
+        if let Some(r) = v["radio"].as_object_mut() {
+            r.remove("password");
+            r.insert("password_set".into(), set.into());
+        }
+        if let Some(w) = v["web"].as_object_mut() {
+            w.remove("password");
+            w.remove("session-secret");
+        }
+        v
+    }
+
+    /// These settings with the changes the web UI sent: `sent` is shaped as
+    /// [`to_public`](Self::to_public) gave, with any sections and settings left out unchanged.
+    /// The radio's password changes only when `radio.password` is sent; the web password and
+    /// session secret never change here. Not yet checked ([`validate`](Self::validate)).
+    pub fn with_changes(&self, sent: &serde_json::Value) -> Result<Settings, Vec<FieldError>> {
+        let mut v = serde_json::to_value(self).expect("settings serialise");
+        let bad = |section: &'static str, field: &'static str, message: String| vec![FieldError { section, field, message }];
+        let Some(sent) = sent.as_object() else { return Err(bad("", "", "expected the settings, by section".into())) };
+        for (section, fields) in sent {
+            let Some(cur) = v.get_mut(section.as_str()).and_then(|c| c.as_object_mut()) else {
+                return Err(bad("", "", format!("there is no [{section}] section")));
+            };
+            let Some(fields) = fields.as_object() else { return Err(bad("", "", format!("[{section}] must be a table"))) };
+            for (key, value) in fields {
+                let secret = (section == "web" && (key == "password" || key == "session-secret")) || key == "password_set";
+                if secret {
+                    continue;
+                }
+                if !cur.contains_key(key) {
+                    return Err(bad("", "", format!("[{section}] has no setting {key:?}")));
+                }
+                cur.insert(key.clone(), value.clone());
+            }
+        }
+        serde_json::from_value(v).map_err(|e| bad("", "", e.to_string()))
+    }
+}
+
 /// The settings file: its settings, and its text as last read or written.
 #[derive(Debug)]
 pub struct SettingsFile {
@@ -704,5 +750,34 @@ mod tests {
         // Once the settings have a callsign, station.json is not looked at.
         std::fs::write(&json, "{\"call\": \"K1ABC\", \"grid\": \"\"}\n").unwrap();
         assert_eq!(SettingsFile::open(&path, Some(&json)).unwrap().0.settings().station.call, "N0YPR");
+    }
+
+    #[test]
+    fn the_web_ui_never_sees_the_secrets_and_cannot_change_the_web_password() {
+        let mut s = Settings::default();
+        s.radio.password = "radio secret".into();
+        s.web.password = crate::auth::hash_password("web secret").unwrap();
+        s.web.session_secret = "abc".into();
+        let shown = s.to_public();
+        let text = shown.to_string();
+        assert!(!text.contains("radio secret") && !text.contains("argon2") && !text.contains("\"abc\""), "{text}");
+        assert_eq!(shown["radio"]["password_set"], true);
+
+        // Sent back as shown, with a change: secrets kept.
+        let mut sent = shown.clone();
+        sent["station"]["call"] = "N0YPR".into();
+        sent["web"]["password"] = "hacked".into();
+        sent["web"]["session-secret"] = "hacked".into();
+        let got = s.with_changes(&sent).unwrap();
+        assert_eq!(got.station.call, "N0YPR");
+        assert_eq!((got.radio.password.as_str(), got.web.session_secret.as_str()), ("radio secret", "abc"));
+        assert_eq!(got.web.password, s.web.password);
+        // A new radio password only when sent; a section left out is unchanged.
+        let got = s.with_changes(&serde_json::json!({ "radio": { "password": "new one" } })).unwrap();
+        assert_eq!((got.radio.password.as_str(), got.station.call.as_str()), ("new one", ""));
+        // Nonsense is refused.
+        for bad in [serde_json::json!({ "radoi": {} }), serde_json::json!({ "radio": { "sorce": "icom" } }), serde_json::json!({ "decode": { "depth": "deep" } }), serde_json::json!(3)] {
+            assert!(s.with_changes(&bad).is_err(), "{bad}");
+        }
     }
 }

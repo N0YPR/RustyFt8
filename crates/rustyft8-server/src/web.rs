@@ -100,6 +100,21 @@
 //!   "value":25.5}]}`. `level` is the needle, 0..1 of full scale; `value` is in the meter's
 //!   unit where its scale is known (S: dB relative to S9; power: % of the set power; SWR: the
 //!   ratio; ALC: % of its zone; COMP: dB), else null.
+//! * `settings` (text): the server's settings for its settings menu, on connect and to every
+//!   client whenever they or the radio's status change:
+//!   `{"type":"settings","settings":{"station":{...},"radio":{...},...},"status":{"radio":
+//!   {"state":"ok","detail":"listening to ..."},"transmit":{"state":"error","detail":"..."}}}`.
+//!   `settings` is shaped as `server.toml` is ([`crate::settings::Settings::to_public`]),
+//!   without the secrets: the radio's password shows only as `radio.password_set`, and the
+//!   web password and session secret not at all. A status `state` is `off`, `connecting`, `ok`
+//!   or `error`.
+//! * `settings_saved` (text): to the client that saved, `{"notes":[...]}`: anything that
+//!   takes effect only after a restart.
+//! * `settings_error` (text): to the client that saved, when the settings were not
+//!   acceptable: `{"errors":[{"section":"radio","field":"host","message":"..."}]}`. Nothing
+//!   was changed.
+//! * `devices` (text): in reply to `list_devices`, `{"inputs":[{"name","default"}],
+//!   "outputs":[...]}`: the sound cards there are.
 //! * `error` (text): to the client whose request failed,
 //!   `{"type":"error","request":"transmit","message":"..."}`; and to every client when a
 //!   transmission fails (PTT refused, audio device gone), with `"request":"tx"`.
@@ -143,6 +158,12 @@
 //!   new frequency comes back in `state`, read back from the radio.
 //! * `abort`: forget the current QSO, Enable TX off.
 //! * `get_state`: answered with `state`, to the asking client only.
+//! * `save_settings`: `{"type":"save_settings","settings":{"radio":{"source":"icom",...}}}` -
+//!   change settings: sections and settings left out stay as they are; `radio.password` is
+//!   sent only to change it. Checked, saved to `server.toml` and put into effect (a new radio
+//!   or transmitter is connected without a restart). Answered with `settings_saved` or
+//!   `settings_error`; every client then gets the new `settings`.
+//! * `list_devices`: answered with `devices`.
 //!
 //! Without a [`Station`] attached only `set_freq` and the queries work; the transmit commands
 //! are answered with `error`. Anything else from the client is ignored, so an older server
@@ -267,6 +288,16 @@ enum ClientMsg {
     AutoDrive,
     AtuTune,
     Abort,
+    SaveSettings { settings: serde_json::Value },
+    ListDevices,
+}
+
+/// What the settings menu's requests go to ([`WebServer::set_settings_control`]).
+pub trait SettingsControl: Send + Sync {
+    /// Change the settings as the UI sent them (see `save_settings`); notes, or what is wrong.
+    fn save(&self, sent: &serde_json::Value) -> Result<Vec<String>, Vec<crate::settings::FieldError>>;
+    /// The audio devices there are, as the `devices` message has them.
+    fn devices(&self) -> serde_json::Value;
 }
 
 fn slot_choice(s: Option<&str>) -> Result<SlotChoice, String> {
@@ -306,6 +337,7 @@ struct Shared {
     /// Who may connect; none: anyone.
     access: Mutex<Option<Access>>,
     throttle: Mutex<Throttle>,
+    settings: Mutex<Option<Arc<dyn SettingsControl>>>,
 }
 
 /// The station's password and session secret as kept (in the settings file), and how to keep
@@ -337,6 +369,8 @@ struct Catchup {
     heardby: Option<Utf8Bytes>,
     /// This session's QSOs, as `logged` messages marked `"replay":true`, oldest first.
     logged: VecDeque<Utf8Bytes>,
+    /// The last `settings` message.
+    settings: Option<Utf8Bytes>,
 }
 
 impl Catchup {
@@ -437,6 +471,21 @@ impl Shared {
                 need("set_dial").and_then(|s| s.set_dial(hz).map_err(|e| vec![error_msg("set_dial", &e)]))
             }
             ClientMsg::Abort => need("abort").map(|s| s.abort()),
+            ClientMsg::SaveSettings { settings } => {
+                let Some(ctl) = self.settings.lock().unwrap().clone() else {
+                    return vec![error_msg("save_settings", "this server has no settings to change")];
+                };
+                return vec![match ctl.save(&settings) {
+                    Ok(notes) => tagged("settings_saved", serde_json::json!({ "notes": notes })),
+                    Err(errors) => tagged("settings_error", serde_json::json!({ "errors": errors })),
+                }];
+            }
+            ClientMsg::ListDevices => {
+                let Some(ctl) = self.settings.lock().unwrap().clone() else {
+                    return vec![error_msg("list_devices", "this server has no settings to change")];
+                };
+                return vec![tagged("devices", ctl.devices())];
+            }
         };
         r.err().unwrap_or_default()
     }
@@ -478,13 +527,14 @@ impl WebServer {
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let (tx, _) = broadcast::channel(QUEUE_LEN);
-        let state = Catchup { history: VecDeque::new(), freqs: Freqs::default(), station: None, heardby: None, logged: VecDeque::new() };
+        let state = Catchup { history: VecDeque::new(), freqs: Freqs::default(), station: None, heardby: None, logged: VecDeque::new(), settings: None };
         let shared = Arc::new(Shared {
             tx,
             state: Mutex::new(state),
             station: Mutex::new(None),
             access: Mutex::new(None),
             throttle: Mutex::new(Throttle::default()),
+            settings: Mutex::new(None),
         });
 
         let app = Router::new()
@@ -565,6 +615,18 @@ impl WebServer {
     /// (see [Logging in](self#logging-in)).
     pub fn set_access(&self, access: Access) {
         *self.shared.access.lock().unwrap() = Some(access);
+    }
+
+    /// Send the settings menu's requests (`save_settings`, `list_devices`) to `ctl`.
+    pub fn set_settings_control(&self, ctl: Arc<dyn SettingsControl>) {
+        *self.shared.settings.lock().unwrap() = Some(ctl);
+    }
+
+    /// Tell every client the settings (as [`Settings::to_public`](crate::settings::Settings::to_public)
+    /// gives them) and the radio's status, and remember them for clients that connect later.
+    pub fn send_settings(&self, settings: &serde_json::Value, status: impl Serialize) {
+        let msg = tagged("settings", serde_json::json!({ "settings": settings, "status": status }));
+        self.shared.broadcast(msg, |c, m| c.settings = Some(m.clone()));
     }
 
     /// Route the transmit commands to `station` and take its state. Create the station with
@@ -817,6 +879,7 @@ async fn auth_password(headers: HeaderMap, State(shared): State<Arc<Shared>>, bo
 fn subscribe(shared: &Shared) -> (broadcast::Receiver<Message>, Vec<Utf8Bytes>) {
     let st = shared.state.lock().unwrap();
     let mut backlog = vec![st.state_msg()];
+    backlog.extend(st.settings.clone());
     backlog.extend(st.heardby.clone());
     backlog.extend(st.logged.iter().cloned());
     backlog.extend(st.history.iter().map(|(_, m)| m.clone()));

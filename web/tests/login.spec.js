@@ -59,11 +59,11 @@ test.describe("a server with a password", () => {
     expect(station.auth.loggedIn).toBe(false);
   });
 
-  test("Log out, in the settings, goes back to the password screen", async ({ page, station }) => {
+  test("Log out, in the settings menu, goes back to the password screen", async ({ page, station }) => {
     await password(page).fill("correct horse");
     await password(page).press("Enter");
     await expect(connected(page)).toBeVisible();
-    await page.getByRole("button", { name: "waterfall settings" }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("button", { name: "Log out" }).click();
     await expect(page.getByText("This station needs its password.")).toBeVisible();
     expect(station.auth.loggedIn).toBe(false);
@@ -85,7 +85,8 @@ test.describe("a server with a password", () => {
 
 test("a server without a login opens straight away, with no Log out", async ({ page, station }) => {
   await expect(connected(page)).toBeVisible();
-  await page.getByRole("button", { name: "waterfall settings" }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Log out" })).toHaveCount(0);
   expect(station.auth.requests.map((r) => r.path)).toEqual(["/auth"]);
 });

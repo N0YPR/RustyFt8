@@ -28,12 +28,21 @@ export function createConnection(url = defaultUrl()) {
     meters: {},
     /** Waterfall rows received per second, for the status line. */
     rowRate: 0,
+    /** The server's settings, shaped as server.toml (no secrets); null until sent. */
+    settings: null,
+    /** How the radio and transmitter are doing: {radio, transmit}, each {state, detail}. */
+    status: null,
+    /** The outcome of the last save_settings: {ok, notes} or {ok: false, errors}, with a seq. */
+    saved: null,
+    /** Sound cards there are, from list_devices: {inputs, outputs}; null until asked. */
+    devices: null,
   });
   const rowListeners = new Set();
   const decodeListeners = new Set();
   let ws = null;
   let backoff = 1000;
   let closed = false;
+  let savedSeq = 0;
   let rows = 0;
   let rowsAt = performance.now();
 
@@ -67,6 +76,12 @@ export function createConnection(url = defaultUrl()) {
           state.station = msg;
         } else if (msg.type === "heardby") state.heardby = msg;
         else if (msg.type === "meters") state.meters = Object.fromEntries(msg.meters.map((m) => [m.kind, m]));
+        else if (msg.type === "settings") {
+          state.settings = msg.settings;
+          state.status = msg.status;
+        } else if (msg.type === "settings_saved") state.saved = { ok: true, notes: msg.notes, seq: ++savedSeq };
+        else if (msg.type === "settings_error") state.saved = { ok: false, errors: msg.errors, seq: ++savedSeq };
+        else if (msg.type === "devices") state.devices = { inputs: msg.inputs, outputs: msg.outputs };
         else if (msg.type === "error") notice("error", msg.message);
         else if (msg.type === "logged") {
           // The server replays the session's QSOs on every connect: keep each once, and only

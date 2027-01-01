@@ -51,6 +51,22 @@ export class FakeStation {
     this.history = [];   // decodes messages, replayed to new clients as the server does
     this.loggedHistory = []; // logged QSOs, likewise
     this.heardby = null;
+    // The settings menu: server.toml as the server shows it (no secrets), and the radio status.
+    this.settings = {
+      station: { call: this.qso.my_call, grid: this.qso.my_grid, cty: "" },
+      radio: { source: "icom", device: "", channel: "left", host: "192.168.1.50", port: 0, user: "n0ypr", freq: 7074, file: "", password_set: true },
+      transmit: { device: "", wav: "", rigctld: "", "data-ptt": false, "hold-tx": false },
+      clock: { mode: "system" },
+      decode: { depth: 3, ft4: false },
+      pskreporter: { query: true, minutes: 10, send: false },
+      web: { listen: "0.0.0.0:8080" },
+      ...(opts.settings ?? {}),
+    };
+    this.status = { radio: { state: "ok", detail: "listening to IC-705 at 192.168.1.50" }, transmit: { state: "ok", detail: "IC-705 network audio; PTT: IC-705 CI-V" } };
+    /** The radio password last sent (the fake keeps it to check it was sent). */
+    this.radioPassword = null;
+    /** Sound cards list_devices reports. */
+    this.devices = opts.devices ?? { inputs: [{ name: "USB Audio CODEC", default: false }, { name: "MacBook Pro Microphone", default: true }], outputs: [{ name: "USB Audio CODEC", default: false }] };
     this.regenerate();
   }
 
@@ -63,6 +79,7 @@ export class FakeStation {
     send(this.stateMsg());
     for (const m of this.history) send(m);
     if (this.heardby) send(this.heardby);
+    send(this.settingsMsg());
     for (const m of this.loggedHistory) send({ ...m, replay: true });
     return {
       message: (text) => this.handle(JSON.parse(text), send),
@@ -80,6 +97,79 @@ export class FakeStation {
   }
 
   // --- what the server sends ------------------------------------------------------------
+
+  settingsMsg() {
+    return { type: "settings", settings: JSON.parse(JSON.stringify(this.settings)), status: JSON.parse(JSON.stringify(this.status)) };
+  }
+
+  /** The radio's status changes (as the server reports while it connects). */
+  setStatus(part, state, detail = "") {
+    this.status[part] = { state, detail };
+    this.broadcast(this.settingsMsg());
+  }
+
+  /** The server's checks on new settings, the main ones: errors as the server sends them. */
+  checkSettings(n) {
+    const errors = [];
+    const e = (section, field, message) => errors.push({ section, field, message });
+    if (n.station.grid && !/^[A-R]{2}[0-9]{2}([A-X]{2})?$/i.test(n.station.grid)) e("station", "grid", `"${n.station.grid}" is not a grid square (4 or 6 characters, e.g. DN70 or DN70LQ)`);
+    const r = n.radio;
+    if (["icom", "openwebrx", "kiwisdr"].includes(r.source) && !String(r.host).trim()) e("radio", "host", `${r.source} needs the host name or address`);
+    if (r.source === "icom" && !String(r.user).trim()) e("radio", "user", "an Icom needs the network user name set on the radio");
+    if (r.source === "file" && !String(r.file).trim()) e("radio", "file", "give the WAV file to replay");
+    const t = n.transmit;
+    if (t.device && t.wav) e("transmit", "wav", "transmit to a sound card or to WAV files, not both");
+    if (t["data-ptt"] && !t.rigctld) e("transmit", "data-ptt", "data PTT needs rigctld");
+    if (!(n.decode.depth >= 1 && n.decode.depth <= 3)) e("decode", "depth", "1, 2 or 3");
+    if (!(n.pskreporter.minutes >= 1 && n.pskreporter.minutes <= 1440)) e("pskreporter", "minutes", "1 to 1440");
+    if (!/^[^:]+:\d+$/.test(n.web.listen)) e("web", "listen", `"${n.web.listen}" is not an address and port, e.g. 0.0.0.0:8080`);
+    return errors;
+  }
+
+  saveSettings(sent, reply) {
+    const next = JSON.parse(JSON.stringify(this.settings));
+    for (const [section, fields] of Object.entries(sent ?? {})) {
+      if (!next[section]) return reply({ type: "settings_error", errors: [{ section: "", field: "", message: `there is no [${section}] section` }] });
+      for (const [k, v] of Object.entries(fields)) if (k !== "password" && k !== "password_set") next[section][k] = v;
+    }
+    next.station.call = String(next.station.call).trim().toUpperCase();
+    next.station.grid = String(next.station.grid).trim().toUpperCase();
+    const errors = this.checkSettings(next);
+    const idChanged = next.station.call !== this.settings.station.call || next.station.grid !== this.settings.station.grid;
+    if (!errors.length && idChanged && (this.s.transmitting || this.s.tx_enable || this.qso.partner)) {
+      errors.push({ section: "station", field: "call", message: "in a QSO: finish or abort it first" });
+    }
+    if (errors.length) return reply({ type: "settings_error", errors });
+    if (sent.radio && "password" in sent.radio) {
+      this.radioPassword = sent.radio.password;
+      next.radio.password_set = sent.radio.password !== "";
+    }
+    const stackChanged = JSON.stringify(next.radio) !== JSON.stringify(this.settings.radio)
+      || JSON.stringify({ ...next.transmit, "hold-tx": 0 }) !== JSON.stringify({ ...this.settings.transmit, "hold-tx": 0 })
+      || (sent.radio && "password" in sent.radio);
+    const notes = next.web.listen !== this.settings.web.listen ? ["[web] listen takes effect when the server is restarted"] : [];
+    this.settings = next;
+    reply({ type: "settings_saved", notes });
+    if (idChanged) this.set({ qso: { my_call: next.station.call, my_grid: next.station.grid } });
+    if (next.transmit["hold-tx"] !== this.s.hold_tx) this.set({ hold_tx: next.transmit["hold-tx"] });
+    this.broadcast(this.settingsMsg());
+    if (stackChanged) {
+      // The radio stack reconnects: connecting, then working (or not, for an address that is
+      // not there).
+      const r = next.radio;
+      const what = r.source === "file" ? `file ${r.file}` : ["icom", "openwebrx", "kiwisdr"].includes(r.source) ? `${r.source} ${r.host}` : r.source;
+      this.status = { radio: { state: "connecting", detail: what }, transmit: { state: "off" } };
+      this.broadcast(this.settingsMsg());
+      setTimeout(() => {
+        if (r.host === "10.0.0.99") return this.setStatus("radio", "error", `cannot reach ${r.host}: no answer; trying again in 10 s`);
+        this.status.radio = { state: "ok", detail: `listening to ${what}` };
+        const t = next.transmit;
+        this.status.transmit = t.device ? { state: "ok", detail: `sound card ${t.device}` } : t.wav ? { state: "ok", detail: `WAV files in ${t.wav}` }
+          : r.source === "icom" ? { state: "ok", detail: "IC-705 network audio; PTT: IC-705 CI-V" } : { state: "off" };
+        this.broadcast(this.settingsMsg());
+      }, 300);
+    }
+  }
 
   stateMsg() {
     return {
@@ -158,6 +248,10 @@ export class FakeStation {
     switch (m.type) {
       case "get_state":
         return reply(this.stateMsg());
+      case "save_settings":
+        return this.saveSettings(m.settings, reply);
+      case "list_devices":
+        return reply({ type: "devices", ...this.devices });
       case "set_freq":
         for (const k of ["rx", "tx"]) if (Number.isFinite(m[k])) this.s[k] = clamp(Math.round(m[k]));
         return this.pushState();

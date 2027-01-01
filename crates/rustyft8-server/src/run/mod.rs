@@ -87,6 +87,8 @@ enum DecodeMsg {
     Audio(AudioChunk),
     Restart,
     Configure(DecodeConfig),
+    /// Finish: the server is stopping.
+    Stop,
 }
 
 /// What the supervisor and [`Server`] share.
@@ -103,10 +105,21 @@ struct Shared {
 }
 
 impl Shared {
+    /// Tell the web UI the settings and status as they are now.
+    fn publish(&self) {
+        let settings = self.settings.lock().unwrap().settings().to_public();
+        let status = self.status.lock().unwrap().clone();
+        self.web.send_settings(&settings, status);
+    }
+
     fn set_status(&self, change: impl FnOnce(&mut Status)) {
-        let mut s = self.status.lock().unwrap();
-        let before = s.clone();
-        change(&mut s);
+        let (before, s) = {
+            let mut s = self.status.lock().unwrap();
+            let before = s.clone();
+            change(&mut s);
+            (before, s.clone())
+        };
+        let changed = s != before;
         let show = |what: &str, p: &Part| match p {
             Part::Off => eprintln!("{what}: off"),
             Part::Connecting(d) => eprintln!("{what}: connecting to {d}"),
@@ -118,6 +131,9 @@ impl Shared {
         }
         if s.transmit != before.transmit {
             show("transmit", &s.transmit);
+        }
+        if changed {
+            self.publish();
         }
     }
 
@@ -218,6 +234,7 @@ impl Server {
                         DecodeMsg::Audio(c) => decoding.push(c),
                         DecodeMsg::Restart => decoding.restart(),
                         DecodeMsg::Configure(c) => decoding.configure(c),
+                        DecodeMsg::Stop => break,
                     }
                 }
             })
@@ -237,6 +254,8 @@ impl Server {
         #[cfg(feature = "pskreporter")]
         shared.set_psk(&s);
         let (sup_tx, sup_rx) = mpsc::channel();
+        shared.web.set_settings_control(Arc::new(Control { shared: shared.clone(), supervisor: sup_tx.clone() }));
+        shared.publish();
         let (sh, me) = (shared.clone(), sup_tx.clone());
         std::thread::Builder::new()
             .name("supervisor".into())
@@ -273,36 +292,8 @@ impl Server {
     /// Take new settings: check them, save them, and put them into effect. Callsign and grid
     /// are refused mid-QSO, as from the web UI. Returns notes on anything that only takes
     /// effect after a restart.
-    pub fn apply(&self, mut new: Settings) -> Result<Vec<String>, Vec<FieldError>> {
-        new.normalise();
-        new.validate()?;
-        let sh = &self.shared;
-        let old = self.settings();
-        if (&old.station.call, &old.station.grid) != (&new.station.call, &new.station.grid) {
-            // The station keeps them in the settings file itself (through its identity hook).
-            sh.station
-                .set_identity(&new.station.call, &new.station.grid)
-                .map_err(|e| vec![FieldError { section: "station", field: "call", message: e }])?;
-        }
-        sh.settings.lock().unwrap().update(new.clone())?;
-        let mut notes = Vec::new();
-        if old.transmit.hold_tx != new.transmit.hold_tx {
-            sh.station.set_hold_tx(new.transmit.hold_tx);
-        }
-        if DecodeConfig::from_settings(&old) != DecodeConfig::from_settings(&new) {
-            let _ = sh.decode.send(DecodeMsg::Configure(DecodeConfig::from_settings(&new)));
-        }
-        #[cfg(feature = "pskreporter")]
-        if (old.pskreporter.query, old.pskreporter.minutes) != (new.pskreporter.query, new.pskreporter.minutes) {
-            sh.set_psk(&new);
-        }
-        if stack_settings(&old) != stack_settings(&new) {
-            let _ = self.supervisor.send(SupMsg::Build(Box::new(new.clone())));
-        }
-        if old.web.listen != new.web.listen {
-            notes.push("[web] listen takes effect when the server is restarted".into());
-        }
-        Ok(notes)
+    pub fn apply(&self, new: Settings) -> Result<Vec<String>, Vec<FieldError>> {
+        apply(&self.shared, &self.supervisor, new)
     }
 
     /// Stop: halt any transmission, unkey, close the radio, and finish decoding.
@@ -316,12 +307,71 @@ impl Server {
         {
             *self.shared.psk.lock().unwrap() = None;
         }
-        // The decoder ends when every sender is gone: the supervisor's went with it.
-        let decoder = self.decoder.take();
-        drop(self);
-        if let Some(d) = decoder {
+        // Told to stop, not left to notice every sender is gone: the web server keeps one
+        // (through the settings menu's control) for as long as the process runs.
+        let _ = self.shared.decode.send(DecodeMsg::Stop);
+        if let Some(d) = self.decoder.take() {
             let _ = d.join();
         }
+    }
+}
+
+/// Put new settings into effect: [`Server::apply`].
+fn apply(sh: &Shared, supervisor: &mpsc::Sender<SupMsg>, mut new: Settings) -> Result<Vec<String>, Vec<FieldError>> {
+    new.normalise();
+    new.validate()?;
+    let old = sh.settings.lock().unwrap().settings().clone();
+    if (&old.station.call, &old.station.grid) != (&new.station.call, &new.station.grid) {
+        // The station keeps them in the settings file itself (through its identity hook).
+        sh.station
+            .set_identity(&new.station.call, &new.station.grid)
+            .map_err(|e| vec![FieldError { section: "station", field: "call", message: e }])?;
+    }
+    sh.settings.lock().unwrap().update(new.clone())?;
+    let mut notes = Vec::new();
+    if old.transmit.hold_tx != new.transmit.hold_tx {
+        sh.station.set_hold_tx(new.transmit.hold_tx);
+    }
+    if DecodeConfig::from_settings(&old) != DecodeConfig::from_settings(&new) {
+        let _ = sh.decode.send(DecodeMsg::Configure(DecodeConfig::from_settings(&new)));
+    }
+    #[cfg(feature = "pskreporter")]
+    if (old.pskreporter.query, old.pskreporter.minutes) != (new.pskreporter.query, new.pskreporter.minutes) {
+        sh.set_psk(&new);
+    }
+    if stack_settings(&old) != stack_settings(&new) {
+        let _ = supervisor.send(SupMsg::Build(Box::new(new.clone())));
+    }
+    if old.web.listen != new.web.listen {
+        notes.push("[web] listen takes effect when the server is restarted".into());
+    }
+    sh.publish();
+    Ok(notes)
+}
+
+/// The settings menu's requests, from the web server.
+struct Control {
+    shared: Arc<Shared>,
+    supervisor: mpsc::Sender<SupMsg>,
+}
+
+impl crate::web::SettingsControl for Control {
+    fn save(&self, sent: &serde_json::Value) -> Result<Vec<String>, Vec<FieldError>> {
+        let current = self.shared.settings.lock().unwrap().settings().clone();
+        apply(&self.shared, &self.supervisor, current.with_changes(sent)?)
+    }
+
+    fn devices(&self) -> serde_json::Value {
+        #[cfg(feature = "soundcard")]
+        {
+            use crate::audio::soundcard::{input_devices, output_devices};
+            let list = |l: Result<Vec<crate::audio::soundcard::DeviceInfo>, _>| -> Vec<serde_json::Value> {
+                l.unwrap_or_default().into_iter().map(|d| serde_json::json!({ "name": d.name, "default": d.is_default })).collect()
+            };
+            serde_json::json!({ "inputs": list(input_devices()), "outputs": list(output_devices()) })
+        }
+        #[cfg(not(feature = "soundcard"))]
+        serde_json::json!({ "inputs": [], "outputs": [] })
     }
 }
 
