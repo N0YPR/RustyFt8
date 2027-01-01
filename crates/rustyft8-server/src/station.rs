@@ -762,6 +762,12 @@ impl Station {
             .spawn(move || {
                 let outcome = st.sweep(&runner, &rig, freq, &stop, settle);
                 runner.tone(false, freq);
+                // Done only once the radio is unkeyed: the runner stops the tone on its own
+                // thread, and reports it (ToneStopped) after releasing PTT.
+                let t = std::time::Instant::now();
+                while st.inner.lock().unwrap().tone && t.elapsed() < Duration::from_secs(3) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 let result = match outcome {
                     Ok((limit_db, chosen_db, why)) => {
                         let _ = st.set_tx_level(drive::db_to_level(chosen_db));
