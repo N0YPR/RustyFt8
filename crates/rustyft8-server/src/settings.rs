@@ -249,6 +249,10 @@ impl Settings {
         if t.data_ptt && t.rigctld.is_empty() {
             err("transmit", "data-ptt", "data PTT needs rigctld".into());
         }
+        let transmits = r.source == Source::Icom || !t.device.is_empty() || !t.wav.is_empty();
+        if self.decode.ft4 && transmits {
+            err("decode", "ft4", "transmitting is FT8 only for now: turn FT4 off, or set no transmitter".into());
+        }
         if !(1..=3).contains(&self.decode.depth) {
             err("decode", "depth", "1, 2 or 3".into());
         }

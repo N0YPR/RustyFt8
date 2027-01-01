@@ -132,6 +132,15 @@ impl StreamDecoder {
         self.set_clock_mode(ClockMode::Gps);
     }
 
+    /// Start afresh after a break in the audio (another source, a reconnect): the slot under
+    /// way is dropped, not decoded, and audio is collected from the next slot boundary. The
+    /// clock correction is kept.
+    pub fn restart(&mut self) {
+        self.active = None;
+        self.ring.clear();
+        self.audio_locked = false;
+    }
+
     /// Clock corrections made since the last call.
     pub fn take_adjustments(&mut self) -> Vec<ClockAdjustment> {
         std::mem::take(&mut self.adjustments)

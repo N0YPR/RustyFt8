@@ -194,6 +194,15 @@ looped in real time from the next slot boundary, so decodes and the slot lines o
 line up. For a radio on a sound card, set `[radio] source = "soundcard"` and `device`, and
 `[transmit] device` and `rigctld` (or leave rigctld empty for VOX).
 
+Nothing the radio does stops the server. `run::Server` keeps the web server, the station,
+decoding (and its clock correction) and PSKReporter for as long as it runs; the parts that
+connect to the radio - the audio source, the transmitter, rig control and an Icom connection
+behind them - are rebuilt by a supervisor thread when their settings change
+(`Server::apply`), and a radio that cannot be reached or drops off is shown as such and tried
+again every 10 s, while the web UI stays up. A transmitter that fails is retried on its own,
+and reception carries on meanwhile. Before the radio stack is taken down the transmitter is
+detached, so the radio is unkeyed (and an Icom logged out) before anything is reopened.
+
 Ctrl-C halts any transmission and unkeys the radio before exiting (a second Ctrl-C forces it).
 
 ## `tx` - transmitting (experimental)

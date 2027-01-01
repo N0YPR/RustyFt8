@@ -122,8 +122,18 @@ fn unix_now() -> i64 {
 
 /// Queries PSKReporter for who heard us every five minutes, on a thread of its own, and hands
 /// each result to a callback. Reports older than the window are dropped from what is kept.
+///
+/// Dropping it stops the thread (within half a second; a query under way finishes first, and
+/// its result is not reported).
 pub struct Monitor {
     last: Arc<Mutex<Option<HeardReport>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl Monitor {
@@ -149,11 +159,14 @@ impl Monitor {
         let minutes = minutes.clamp(1, 1440);
         let last: Arc<Mutex<Option<HeardReport>>> = Arc::new(Mutex::new(None));
         let keep = last.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        let stopping = move || stopped.load(std::sync::atomic::Ordering::SeqCst);
         std::thread::Builder::new()
             .name("pskreporter-query".into())
             .spawn(move || {
                 let mut queried: Option<Instant> = None;
-                loop {
+                while !stopping() {
                     let me = call().map(|c| c.trim().to_uppercase()).filter(|c| !c.is_empty());
                     if let (Some(me), true) = (me, queried.is_none_or(|t| t.elapsed() >= gap)) {
                         queried = Some(Instant::now());
@@ -167,6 +180,9 @@ impl Monitor {
                                 HeardReport { call: me, generated: now, minutes, spots, error: Some(e) }
                             }
                         };
+                        if stopping() {
+                            return;
+                        }
                         *keep.lock().unwrap() = Some(report.clone());
                         on_report(&report);
                     }
@@ -174,7 +190,7 @@ impl Monitor {
                 }
             })
             .expect("spawn pskreporter thread");
-        Monitor { last }
+        Monitor { last, stop }
     }
 
     /// The latest outcome.
@@ -239,5 +255,29 @@ mod tests {
         assert_eq!(reps[0].spots.len(), 2);
         assert_eq!(reps[1].error.as_deref(), Some("down"));
         assert_eq!(reps[1].spots.len(), reps[0].spots.len(), "last good spots kept on error");
+    }
+
+    #[test]
+    fn dropping_the_monitor_stops_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let mon = Monitor::start_with(
+            10,
+            Duration::from_millis(50),
+            || Some("N0YPR".into()),
+            |_| {},
+            move |_, _| {
+                c.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![])
+            },
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(calls.load(Ordering::SeqCst) >= 1);
+        drop(mon);
+        std::thread::sleep(Duration::from_millis(100));
+        let n = calls.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(calls.load(Ordering::SeqCst), n, "no queries once dropped");
     }
 }

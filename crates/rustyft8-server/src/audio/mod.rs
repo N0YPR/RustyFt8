@@ -21,7 +21,7 @@ pub mod sink;
 #[cfg(feature = "soundcard")]
 pub mod soundcard;
 
-pub use file::FileSource;
+pub use file::{FileSource, LoopedFile};
 #[cfg(feature = "openwebrx")]
 pub use openwebrx::{OpenWebRxConfig, OpenWebRxSource};
 #[cfg(feature = "kiwisdr")]

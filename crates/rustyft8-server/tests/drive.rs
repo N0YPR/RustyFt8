@@ -240,3 +240,85 @@ fn the_level_is_remembered_per_band() {
     assert_eq!(again.station.tx_level(), 0.45, "--tx-level wins");
     assert!(r.station.set_tx_level(1.2).is_err());
 }
+
+/// Drops set a flag, to see that the station let go of what it was given.
+struct Gone<T>(T, Arc<Mutex<bool>>);
+impl<T> Drop for Gone<T> {
+    fn drop(&mut self) {
+        *self.1.lock().unwrap() = true;
+    }
+}
+impl<T: AudioSink> AudioSink for Gone<T> {
+    fn play(&mut self, s: Vec<f32>, t: f64) -> Result<(), AudioError> {
+        self.0.play(s, t)
+    }
+    fn stop(&mut self) {
+        self.0.stop()
+    }
+    fn is_playing(&self) -> bool {
+        self.0.is_playing()
+    }
+    fn describe(&self) -> String {
+        self.0.describe()
+    }
+}
+impl<T: RigControl> RigControl for Gone<T> {
+    fn dial(&mut self) -> Result<f64, RigError> {
+        self.0.dial()
+    }
+    fn set_dial(&mut self, hz: f64) -> Result<(), RigError> {
+        self.0.set_dial(hz)
+    }
+    fn start_atu_tune(&mut self) -> Result<(), RigError> {
+        self.0.start_atu_tune()
+    }
+    fn transmitting(&mut self) -> Result<bool, RigError> {
+        self.0.transmitting()
+    }
+    fn meter_kinds(&self) -> Vec<MeterKind> {
+        self.0.meter_kinds()
+    }
+    fn meters(&mut self) -> Result<Vec<MeterReading>, RigError> {
+        self.0.meters()
+    }
+}
+
+#[test]
+fn detaching_unkeys_and_lets_the_radio_go_before_returning() {
+    let r = rig(&ALL, -9.0);
+    let (sink_gone, rig_gone) = (Arc::new(Mutex::new(false)), Arc::new(Mutex::new(false)));
+    // A transmitter and a rig this test can watch being dropped.
+    let tx = TxConfig { ptt_lead: 0.02, ..TxConfig::default() };
+    let sink = Gone(RadioSink(r.radio.clone()), sink_gone.clone());
+    let sched = TxScheduler::new(tx, r.station.source(), Box::new(sink), Box::new(RadioPtt(r.radio.clone())));
+    r.station.attach_runner(TxRunner::spawn(sched, system_time));
+    let meters = Meters { radio: r.radio.clone(), limit: db_to_level(-9.0), kinds: ALL.to_vec() };
+    r.station.attach_rig(Box::new(Gone(meters, rig_gone.clone())), Duration::from_millis(50));
+
+    r.station.tone(true).unwrap();
+    wait_for("keyed", || *r.radio.keyed.lock().unwrap());
+    r.station.enable_tx(true).unwrap();
+
+    r.station.detach_runner();
+    assert!(!*r.radio.keyed.lock().unwrap(), "unkeyed by the time it returns");
+    assert!(*sink_gone.lock().unwrap(), "the audio output was closed");
+    let st = r.station.state();
+    assert!(!st.transmitting && !st.tone && !st.tx_enable && !st.can_transmit && !st.can_auto_drive, "{st:?}");
+    assert!(r.station.tone(true).is_err(), "nothing to transmit with");
+
+    r.station.detach_rig();
+    assert!(*rig_gone.lock().unwrap(), "the rig connection was closed");
+    let st = r.station.state();
+    assert!(!st.rig_control && st.meters.is_empty() && st.dial.is_none(), "{st:?}");
+    let n = r.events.lock().unwrap().iter().filter(|e| matches!(e, StationEvent::Meters(_))).count();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(r.events.lock().unwrap().iter().filter(|e| matches!(e, StationEvent::Meters(_))).count(), n, "no more meter readings");
+
+    // Attaching again works as the first time.
+    let sched = TxScheduler::new(TxConfig { ptt_lead: 0.02, ..TxConfig::default() }, r.station.source(), Box::new(RadioSink(r.radio.clone())), Box::new(RadioPtt(r.radio.clone())));
+    r.station.attach_runner(TxRunner::spawn(sched, system_time));
+    assert!(r.station.state().can_transmit);
+    r.station.tone(true).unwrap();
+    wait_for("keyed again", || *r.radio.keyed.lock().unwrap());
+    r.station.tone(false).unwrap();
+}

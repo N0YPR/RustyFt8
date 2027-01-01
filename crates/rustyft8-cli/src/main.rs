@@ -10,7 +10,6 @@ use rustyft8::audio::sim::{simulate, SimSignal};
 use rustyft8::stream::{SlotEvent, Stage, StreamDecoder};
 use rustyft8::clock::{self, ClockMode, GpsConfig, GpsMonitor, GpsSource};
 use rustyft8::audio::wav;
-use rustyft8_server::audio::AudioSource;
 
 #[derive(Parser)]
 #[command(name = "rustyft8", version, about = "FT8 encoder/decoder compatible with WSJT-X")]
@@ -469,7 +468,7 @@ fn main() {
         }
         Cmd::Rig { rigctld, freq, mode } => rig(&rigctld, freq, mode.as_deref()),
         Cmd::UpdateCty => update_cty(),
-        Cmd::Listen { rx } => listen(&rx, ListenOpts::default()),
+        Cmd::Listen { rx } => listen(&rx),
         Cmd::Server { config } => server(config),
         Cmd::Tones { message } => {
             let mut ctx = Context::new();
@@ -522,8 +521,9 @@ fn main() {
 }
 
 /// `rustyft8 server`: read the settings file (writing it with the defaults the first time) and
-/// run the station from it.
+/// run the station from it until Ctrl-C.
 fn server(config: Option<String>) {
+    use rustyft8_server::run::{Options, Server};
     use rustyft8_server::settings::SettingsFile;
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let dir = home.as_ref().map(|h| h.join(".rustyft8"));
@@ -540,90 +540,19 @@ fn server(config: Option<String>) {
         eprintln!("{n}");
     }
     eprintln!("settings: {}", path.display());
-    let s = file.settings().clone();
-    let opt = |v: &str| (!v.is_empty()).then(|| v.to_string());
-    let rx = RxArgs {
-        source: s.radio.source.name().into(),
-        file: opt(&s.radio.file),
-        host: s.radio.host.clone(),
-        port: Some(s.radio.port_or_default()),
-        icom_user: s.radio.user.clone(),
-        icom_password: s.radio.password.clone(),
-        freq: s.radio.freq,
-        device: opt(&s.radio.device),
-        channel: format!("{:?}", s.radio.channel).to_lowercase(),
-        ft4: s.decode.ft4,
-        depth: s.decode.depth,
-        clock: format!("{:?}", s.clock.mode).to_lowercase(),
-        seconds: 0,
-    };
-    let tx = TxOpts {
-        call: s.station.call.clone(),
-        grid: s.station.grid.clone(),
-        device: opt(&s.transmit.device),
-        wav: opt(&s.transmit.wav),
-        rigctld: opt(&s.transmit.rigctld),
-        data_ptt: s.transmit.data_ptt,
-        hold_tx: s.transmit.hold_tx,
-    };
-    let psk = PskOpts { query: s.pskreporter.query, minutes: s.pskreporter.minutes, send: s.pskreporter.send };
-    let settings = std::sync::Arc::new(std::sync::Mutex::new(file));
-    listen(&rx, ListenOpts { web: Some(s.web.listen.clone()), tx, grid: s.station.grid.clone(), cty: opt(&s.station.cty), psk, settings: Some(settings) });
-}
-
-/// What `server` adds to `listen`: the web UI, the station and PSKReporter. The default is
-/// none of it, for `listen`.
-#[derive(Default)]
-struct ListenOpts {
-    web: Option<String>,
-    tx: TxOpts,
-    grid: String,
-    cty: Option<String>,
-    psk: PskOpts,
-    /// The settings file, which keeps the callsign and grid set from the web UI.
-    settings: Option<std::sync::Arc<std::sync::Mutex<rustyft8_server::settings::SettingsFile>>>,
-}
-
-/// `server`'s PSKReporter options.
-#[derive(Default)]
-struct PskOpts {
-    query: bool,
-    minutes: u32,
-    send: bool,
-}
-
-/// The decode enricher for the web UI: your grid, and the newest cty.dat available.
-fn make_enricher(grid: &str, cty: Option<&str>) -> rustyft8_server::enrich::Enricher {
-    use rustyft8_server::enrich::{cty::default_path, Cty, Enricher};
-    let cty = match cty {
-        Some(p) => match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| Cty::parse(&t)) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("--cty {p}: {e}");
-                std::process::exit(2);
-            }
-        },
-        None => Cty::best(default_path().as_deref()),
-    };
-    eprintln!(
-        "countries: cty.dat {} ({} entities){}",
-        cty.version.as_deref().unwrap_or("?"),
-        cty.entities(),
-        if grid.is_empty() { "; no --grid, so no distances" } else { "" }
-    );
-    Enricher::new((!grid.is_empty()).then_some(grid), Some(cty))
-}
-
-/// `server`'s station settings: identity and the transmitter, if any.
-#[derive(Default)]
-struct TxOpts {
-    call: String,
-    grid: String,
-    device: Option<String>,
-    wav: Option<String>,
-    rigctld: Option<String>,
-    data_ptt: bool,
-    hold_tx: bool,
+    let opts = Options { drive_file: dir.as_ref().map(|d| d.join("drive.json")), print_decodes: true, ..Options::default() };
+    let server = Server::start(file, opts).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
+    eprintln!("web UI: http://{}/", server.web_addr());
+    eprintln!("{:>4} {:>5} {:>5}    message", "SNR", "DT", "Hz");
+    stop_on_ctrl_c();
+    while !stopping() {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    // Never leave the radio keyed on the way out.
+    server.stop();
 }
 
 /// Set by Ctrl-C. The first one stops `listen`/`server`/`send` cleanly - halting any transmission and
@@ -644,496 +573,78 @@ fn stopping() -> bool {
     STOP.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Build the station that the web UI's transmit commands drive, and the scheduler and runner
-/// that transmit for it.
-/// The station the web UI drives: always present with `--web`, so the UI can set a callsign and
-/// grid; transmitting also needs a transmitter (`--tx-device` or `--tx-wav`).
-///
-/// Identity: from the settings, and kept there when the web UI changes it (`settings`).
-/// `fixed_dial` is the frequency a network receiver was tuned to (Hz), reported read-only
-/// when there is no rig control.
-///
-/// `clock` is corrected UTC from the decoder's clock tracker: the QSO engine and the
-/// transmitter keep time by it, so we transmit in the same slots we decode in, whatever the
-/// system clock says.
-///
-/// With an Icom radio (`--source icom`), transmit audio, PTT and rig control go to it as well,
-/// unless `--tx-device`/`--tx-wav` or `--rigctld` say otherwise.
-fn start_station(
-    t: TxOpts,
-    server: &rustyft8_server::web::WebServer,
-    fixed_dial: Option<f64>,
-    clock: &rustyft8::clock::SharedOffset,
-    icom: Option<&rustyft8_server::icom::Icom>,
-    settings: Option<std::sync::Arc<std::sync::Mutex<rustyft8_server::settings::SettingsFile>>>,
-) -> rustyft8_server::station::Station {
-    use rustyft8_server::audio::{soundcard::SoundCardSink, AudioSink, WavSink};
-    use rustyft8_server::qso::QsoConfig;
-    use rustyft8_server::rig::PttMode;
-    use rustyft8_server::station::Station;
-    use rustyft8_server::tx::{Ptt, TxConfig, TxRunner, TxScheduler, Vox};
-
-    let die = |m: String| -> ! {
+/// `rustyft8 listen`: decode from a source and print what is heard, until interrupted.
+fn listen(rx: &RxArgs) {
+    use rustyft8_server::run::{open_source, DecodeConfig, Decoding};
+    use rustyft8_server::settings::{Channel, ClockSource, RadioSettings, Settings, Source};
+    let RxArgs { source, file, host, port, icom_user, icom_password, freq, device, channel, ft4, depth, clock, seconds } = rx;
+    let fail = |m: String| -> ! {
         eprintln!("{m}");
         std::process::exit(2);
     };
-    let sink: Option<Box<dyn AudioSink>> = match (&t.device, &t.wav) {
-        (Some(_), Some(_)) => die("give --tx-device or --tx-wav, not both".into()),
-        (Some(d), None) => Some(Box::new(
-            SoundCardSink::open(if d == "default" { None } else { Some(d) })
-                .unwrap_or_else(|e| die(format!("{e}\nTry `rustyft8 devices`."))),
-        )),
-        (None, Some(dir)) => Some(Box::new(WavSink::new(dir, 15.0).unwrap_or_else(|e| die(e.to_string())))),
-        (None, None) => icom.map(|r| Box::new(r.audio_sink()) as Box<dyn AudioSink>),
+    let source = match source.as_str() {
+        "soundcard" => Source::Soundcard,
+        "icom" => Source::Icom,
+        "openwebrx" => Source::Openwebrx,
+        "kiwisdr" => Source::Kiwisdr,
+        "file" => Source::File,
+        other => fail(format!("--source must be soundcard, icom, openwebrx, kiwisdr or file (got {other})")),
     };
-    // The radio holds network audio a moment before sending it: start that much early.
-    let tx_latency = match (&t.device, &t.wav, icom) {
-        (None, None, Some(r)) => r.tx_latency().as_secs_f64(),
-        _ => 0.0,
+    let channel = match channel.as_str() {
+        "left" => Channel::Left,
+        "right" => Channel::Right,
+        "mono" => Channel::Mono,
+        other => fail(format!("--channel must be left, right or mono (got {other})")),
     };
-    let cfg = QsoConfig { my_call: t.call.clone(), my_grid: t.grid.clone(), hold_tx_freq: t.hold_tx, ..QsoConfig::default() };
-    let w = server.clone();
-    let station = Station::new(cfg, move |ev| w.station_event(&ev), clock.clock()).unwrap_or_else(|e| die(e));
-    if let Some(file) = settings {
-        station.on_identity(move |call, grid| {
-            let mut f = file.lock().unwrap();
-            f.update_with(|s| {
-                s.station.call = call.into();
-                s.station.grid = grid.into();
-            })
-            .map_err(|e| rustyft8_server::settings::describe(&e))
-        });
-    }
-    eprintln!(
-        "station: {} {}{}",
-        if station.my_call().is_empty() { "(no callsign yet: set one in the web UI)".to_string() } else { station.my_call() },
-        station.my_grid(),
-        if sink.is_none() { "; no transmitter ([transmit] device or wav, or [radio] source = \"icom\")" } else { "" }
-    );
-    // Rig control (dial, the radio's tuner): its own rigctld connection, so PTT keeps the
-    // other; the dial is polled so the radio's knob shows up. Without it, a network
-    // receiver's frequency, read-only.
-    match (&t.rigctld, icom) {
-        (Some(addr), _) => station.attach_rig(Box::new(open_rigctld(addr)), std::time::Duration::from_secs(1)),
-        (None, Some(r)) => station.attach_rig(Box::new(r.rig()), std::time::Duration::from_secs(1)),
-        (None, None) => {
-            if let Some(hz) = fixed_dial {
-                station.set_fixed_dial(hz);
-            }
-        }
-    }
-    // The drive level per band, remembered from the web UI (after the dial is known, so the
-    // band is).
-    if let Some(home) = std::env::var_os("HOME") {
-        station.use_drive_file(std::path::PathBuf::from(home).join(".rustyft8").join("drive.json"), None);
-    }
-    // Auto drive waits, after each change of level, for the radio's buffered audio to go out
-    // and its meters to follow.
-    station.set_auto_drive_settle(std::time::Duration::from_secs_f64(0.35 + tx_latency));
-    server.attach_station(station.clone());
-    if let Some(sink) = sink {
-        let ptt: Box<dyn Ptt> = match (&t.rigctld, icom) {
-            (Some(addr), _) => Box::new(open_rigctld(addr).with_ptt_mode(if t.data_ptt { PttMode::Data } else { PttMode::Mic })),
-            (None, Some(r)) => Box::new(r.rig()),
-            (None, None) => Box::new(Vox),
+    let clock = match clock.as_str() {
+        "system" => ClockSource::System,
+        "decodes" => ClockSource::Decodes,
+        "audio" => ClockSource::Audio,
+        other => fail(format!("--clock must be system, decodes or audio (got {other})")),
+    };
+    let radio = RadioSettings {
+        source,
+        device: device.clone().unwrap_or_default(),
+        channel,
+        host: host.clone(),
+        port: port.unwrap_or(0),
+        user: icom_user.clone(),
+        password: icom_password.clone(),
+        freq: *freq,
+        file: file.clone().unwrap_or_default(),
+    };
+    // The same checks as the server's settings, in the options' words.
+    let mut s = Settings { radio: radio.clone(), ..Settings::default() };
+    s.decode.depth = *depth;
+    if let Err(errs) = s.validate() {
+        let word = |f: &str| match f {
+            "user" => "--icom-user".to_string(),
+            f => format!("--{f}"),
         };
-        eprintln!("transmit: {}; PTT: {}", sink.describe(), ptt.describe());
-        let defaults = TxConfig::default();
-        let cfg = TxConfig { level: station.tx_level(), audio_offset: defaults.audio_offset - tx_latency, ..defaults };
-        let sched = TxScheduler::new(cfg, station.source(), sink, ptt);
-        station.attach_runner(TxRunner::spawn(sched, clock.clock()));
+        fail(errs.iter().map(|e| format!("{}: {}", word(e.field), e.message)).collect::<Vec<_>>().join("\n"));
     }
-    station
-}
-
-/// Replays a WAV file at real time, forever, stamped with the current system time: a stand-in
-/// for a radio when trying out the web UI.
-struct LiveFile {
-    samples: Vec<f32>,
-    pos: usize,
-    name: String,
-    started: std::time::Instant,
-    start_time: f64,
-    sent: usize,
-}
-
-impl LiveFile {
-    fn open(path: &str) -> Result<Self, String> {
-        let samples = wav::read_wav(path)?;
-        if samples.is_empty() {
-            return Err(format!("{path}: no audio"));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let (mut src, _radio) = open_source(&radio, now).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        if source == Source::Soundcard {
+            eprintln!("Try `rustyft8 devices` to see what is available.");
         }
-        // Recordings start on a slot boundary, so start playing on one too: the decoder and the
-        // waterfall's slot lines then line up with the signals.
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
-        let start_time = (now / 15.0).ceil() * 15.0;
-        eprintln!("replay starts at the next slot boundary, in {:.1} s", start_time - now);
-        std::thread::sleep(std::time::Duration::from_secs_f64(start_time - now));
-        Ok(LiveFile { samples, pos: 0, name: path.into(), started: std::time::Instant::now(), start_time, sent: 0 })
-    }
-}
-
-impl AudioSource for LiveFile {
-    fn next_chunk(&mut self) -> Result<Option<rustyft8_server::audio::AudioChunk>, rustyft8_server::audio::AudioError> {
-        const CHUNK: usize = 1200; // 100 ms
-        let due = std::time::Duration::from_secs_f64((self.sent + CHUNK) as f64 / 12_000.0);
-        if let Some(wait) = due.checked_sub(self.started.elapsed()) {
-            std::thread::sleep(wait);
-        }
-        let mut out = Vec::with_capacity(CHUNK);
-        while out.len() < CHUNK {
-            let take = (CHUNK - out.len()).min(self.samples.len() - self.pos);
-            out.extend_from_slice(&self.samples[self.pos..self.pos + take]);
-            self.pos = (self.pos + take) % self.samples.len();
-        }
-        let time = self.start_time + self.sent as f64 / 12_000.0;
-        self.sent += CHUNK;
-        Ok(Some(rustyft8_server::audio::AudioChunk { samples: out, time }))
-    }
-
-    fn describe(&self) -> String {
-        format!("file {} (looped, real time)", self.name)
-    }
-}
-
-/// Fans audio out to the waterfall and the web clients, if `--web` was given.
-struct WebTap {
-    server: rustyft8_server::web::WebServer,
-    waterfall: rustyft8_server::waterfall::Waterfall,
-}
-
-impl WebTap {
-    fn start(addr: Option<&str>) -> Option<WebTap> {
-        let addr = addr?;
-        let server = match rustyft8_server::web::WebServer::start(addr) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("cannot start web server on {addr}: {e}");
-                std::process::exit(1);
-            }
-        };
-        eprintln!("web UI: http://{}/", server.local_addr());
-        let waterfall = rustyft8_server::waterfall::Waterfall::new(Default::default());
-        Some(WebTap { server, waterfall })
-    }
-
-    fn push(&mut self, samples: &[f32], time: f64) {
-        for row in self.waterfall.push(samples, time) {
-            self.server.send_row(&row);
-        }
-    }
-
-}
-
-fn web_stage(stage: &Stage) -> rustyft8_server::web::DecodeStage {
-    use rustyft8_server::web::DecodeStage;
-    match stage {
-        Stage::Early => DecodeStage::Early,
-        Stage::Final => DecodeStage::Final,
-        Stage::Rescue => DecodeStage::Rescue,
-    }
-}
-
-/// Open the requested audio source and decode from it until interrupted: `listen`, and with
-/// the web UI and station in `opts`, `server`.
-fn listen(rx: &RxArgs, opts: ListenOpts) {
-    let RxArgs { source, file, host, port, icom_user, icom_password, freq, device, channel, ft4, depth, clock, seconds } = rx;
-    let port = port.unwrap_or(if source == "icom" { 50001 } else { 8073 });
-    let (source, host, freq, device, channel, ft4, depth, clock, seconds) =
-        (source.as_str(), host.as_str(), *freq, device.as_deref(), channel.as_str(), *ft4, *depth, clock.as_str(), *seconds);
-    // An Icom radio is the audio source and, for `server`, the transmitter and rig too.
-    let mut icom: Option<rustyft8_server::icom::Icom> = None;
-    use rustyft8_server::audio::{
-        kiwisdr::{KiwiConfig, KiwiSource},
-        openwebrx::{OpenWebRxConfig, OpenWebRxSource},
-        soundcard::{Channel, SoundCardSource},
-    };
-
-    let need_host = |what: &str| {
-        if host.is_empty() {
-            eprintln!("--source {what} needs --host");
-            std::process::exit(2);
-        }
-    };
-    let mut src: Box<dyn AudioSource> = match source {
-        "soundcard" => {
-            let ch = match channel {
-                "left" => Channel::Left,
-                "right" => Channel::Right,
-                "mono" => Channel::Mono,
-                other => {
-                    eprintln!("--channel must be left, right or mono (got {other})");
-                    std::process::exit(2);
-                }
-            };
-            match SoundCardSource::open(device, ch, 100) {
-                Ok(s) => Box::new(s),
-                Err(e) => {
-                    eprintln!("{e}\nTry `rustyft8 devices` to see what is available.");
-                    std::process::exit(1);
-                }
-            }
-        }
-        "openwebrx" => {
-            need_host("openwebrx");
-            match OpenWebRxSource::connect(OpenWebRxConfig {
-                host: host.into(),
-                port,
-                freq_khz: freq,
-                ..Default::default()
-            }) {
-                Ok(s) => Box::new(s),
-                Err(e) => {
-                    eprintln!("{e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        "kiwisdr" => {
-            need_host("kiwisdr");
-            match KiwiSource::connect(KiwiConfig {
-                host: host.into(),
-                port,
-                freq_khz: freq,
-                ..Default::default()
-            }) {
-                Ok(s) => Box::new(s),
-                Err(e) => {
-                    eprintln!("{e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        "icom" => {
-            need_host("icom");
-            if icom_user.is_empty() {
-                eprintln!("--source icom needs --icom-user and --icom-password (the radio's network user)");
-                std::process::exit(2);
-            }
-            let mut cfg = rustyft8_server::icom::IcomConfig::new(host, icom_user.as_str(), icom_password.as_str());
-            cfg.port = port;
-            let radio = rustyft8_server::icom::Icom::connect(&cfg).unwrap_or_else(|e| {
-                eprintln!("{e}");
-                std::process::exit(1);
-            });
-            let src = radio.audio_source().expect("a new connection has its audio");
-            icom = Some(radio);
-            Box::new(src)
-        }
-        "file" => {
-            let Some(path) = file else {
-                eprintln!("--source file needs --file");
-                std::process::exit(2);
-            };
-            match LiveFile::open(path) {
-                Ok(s) => Box::new(s),
-                Err(e) => {
-                    eprintln!("{e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        other => {
-            eprintln!("--source must be soundcard, icom, openwebrx, kiwisdr or file (got {other})");
-            std::process::exit(2);
-        }
-    };
-
-    // The decoder keeps the clock correction (--clock); the QSO engine, the transmitter and the
-    // waterfall all read time from it, never from the system clock directly. FT4 has no
-    // streaming decoder yet, so there the correction stays 0.
-    let mut sd = StreamDecoder::new(Params { depth, ..Params::default() });
-    sd.set_clock_mode(match clock {
-        "decodes" => ClockMode::Decodes,
-        "audio" => ClockMode::Audio,
-        "system" => ClockMode::System,
-        other => {
-            eprintln!("--clock must be system, decodes or audio (got {other})");
-            std::process::exit(2);
-        }
+        std::process::exit(1);
     });
-    let utc = sd.shared_offset();
-
+    let cfg = DecodeConfig { depth: *depth, clock, ft4: *ft4, psk_send: false, cty: String::new() };
+    let (mut decoding, _utc) = Decoding::new(cfg, None, true);
     eprintln!("listening: {}", src.describe());
-    eprintln!("mode: {}  depth: {}  clock: {}", if ft4 { "FT4" } else { "FT8" }, depth, clock);
-    let web = WebTap::start(opts.web.as_deref());
-    stop_on_ctrl_c();
-    let has_tx = opts.tx.device.is_some() || opts.tx.wav.is_some() || icom.is_some();
-    // Only `server` has a web UI, and with it the station; `listen` just prints decodes.
-    let station = match &web {
-        None => None,
-        Some(_) if ft4 && has_tx => {
-            eprintln!("transmitting is FT8 only for now");
-            std::process::exit(2);
-        }
-        Some(w) => {
-            let fixed_dial = matches!(source, "openwebrx" | "kiwisdr").then_some(freq * 1000.0);
-            Some(start_station(opts.tx, &w.server, fixed_dial, &utc, icom.as_ref(), opts.settings.clone()))
-        }
-    };
-    // PSKReporter: who heard us (every 5 minutes, once a callsign is set), and - only when
-    // asked for - uploading what we hear.
-    let _psk_monitor = match (&station, &web) {
-        (Some(st), Some(w)) if opts.psk.query => {
-            let (st, server) = (st.clone(), w.server.clone());
-            eprintln!("PSKReporter: asking who heard us every 5 minutes, last {} min", opts.psk.minutes);
-            Some(rustyft8_server::pskreporter::Monitor::start(
-                opts.psk.minutes,
-                move || Some(st.my_call()).filter(|c| !c.is_empty()),
-                move |report| server.send_heardby(report),
-            ))
-        }
-        _ => None,
-    };
-    let mut uploader = match &station {
-        Some(_) if opts.psk.send => {
-            use rustyft8_server::pskreporter::uploader::{Uploader, HOST, PORT, SEND_INTERVAL};
-            match Uploader::start((HOST, PORT), &format!("RustyFT8 {}", env!("CARGO_PKG_VERSION")), std::time::Duration::from_secs(SEND_INTERVAL)) {
-                Ok(u) => {
-                    eprintln!("PSKReporter: sending the stations we decode (--psk-send)");
-                    Some(u)
-                }
-                Err(e) => {
-                    eprintln!("PSKReporter: cannot send ({e}); carrying on without");
-                    None
-                }
-            }
-        }
-        _ => None,
-    };
+    eprintln!("mode: {}  depth: {}  clock: {}", if *ft4 { "FT4" } else { "FT8" }, depth, rx.clock);
     eprintln!("{:>4} {:>5} {:>5}    message", "SNR", "DT", "Hz");
-
-    if ft4 {
-        let enricher = web.as_ref().map(|_| make_enricher(&opts.grid, opts.cty.as_deref()));
-        run_listen(src.as_mut(), seconds, web, utc, ft4_decoder(depth, enricher));
-        return;
-    }
-
-    let st = station.clone();
-    let mut enricher = web.as_ref().map(|_| {
-        make_enricher(station.as_ref().map(|s| s.my_grid()).as_deref().unwrap_or(&opts.grid), opts.cty.as_deref())
-    });
-    run_listen(src.as_mut(), seconds, web, utc, move |c, server| {
-        if let Some(st) = &st {
-            // The QSO steers the decoder as in WSJT-X: own and DX calls for a-priori decoding,
-            // candidates near RX tried first, AP limited to near RX/TX.
-            let (decoder, params) = sd.decoder_and_params_mut();
-            st.apply_to_decoder(decoder, params);
-        } else if let Some(server) = server {
-            // The RX/TX frequencies set on the phone steer the decoder as in WSJT-X:
-            // candidates near RX are tried first and AP is limited to near RX/TX.
-            let f = server.freqs();
-            let p = sd.params_mut();
-            p.rx_freq = f.rx as f32;
-            p.tx_freq = f.tx as f32;
-        }
-        for ev in sd.push(&c.samples, c.time) {
-            for d in &ev.decodes {
-                let tag = match d.ap_type {
-                    0 => "",
-                    9 => " r",
-                    _ => " a",
-                };
-                println!("{:>4} {:>5.1} {:>5.0} ~  {}{}", d.snr, d.dt, d.freq, d.message, tag);
-            }
-            // Distances follow your grid, which the web UI can change.
-            if let (Some(e), Some(st)) = (enricher.as_mut(), &st) {
-                e.set_my_grid(Some(&st.my_grid()));
-            }
-            if let Some(server) = server {
-                let list: Vec<_> = ev
-                    .decodes
-                    .iter()
-                    .map(|d| WebDecode {
-                        snr: d.snr,
-                        dt: d.dt,
-                        freq: d.freq,
-                        message: d.message.clone(),
-                        ap: d.ap_type.clamp(0, 255) as u8,
-                        info: enricher.as_mut().and_then(|e| e.enrich(&d.message)),
-                    })
-                    .collect();
-                server.send_decodes("FT8", ev.slot_start, web_stage(&ev.stage), &list);
-                // PSKReporter (with --psk-send): each sender heard, at its RF frequency, so only
-                // when the dial is known; the grid only when the message carried one.
-                if let (Some(u), Some(st)) = (uploader.as_mut(), &st) {
-                    let state = st.state();
-                    u.set_local_station(&state.qso.my_call, &state.qso.my_grid);
-                    if let (Some(dial), false) = (state.dial, state.qso.my_grid.is_empty()) {
-                        for d in &list {
-                            let Some(info) = &d.info else { continue };
-                            u.add_spot(rustyft8_server::pskreporter::Spot {
-                                callsign: info.call.clone(),
-                                locator: if info.grid_in_msg { info.grid.clone().unwrap_or_default() } else { String::new() },
-                                snr: d.snr,
-                                frequency: dial + d.freq.max(0.0).round() as u64,
-                                mode: "FT8".into(),
-                                time: ev.slot_start as u32,
-                            });
-                        }
-                    }
-                }
-            }
-            if let Some(st) = &st {
-                let rx: Vec<_> = ev.decodes.iter().map(|d| rustyft8_server::qso::Rx::from_decoded(d, ev.slot_start)).collect();
-                if !rx.is_empty() {
-                    st.on_decodes(&rx);
-                }
-            }
-        }
-        for a in sd.take_adjustments() {
-            eprintln!(
-                "clock {:?}: {:+.2}s -> {:+.2}s (confidence {:.2})",
-                a.source, a.old_offset, a.new_offset, a.confidence
-            );
-        }
-    });
-    if let Some(st) = station {
-        // Never leave the radio keyed on the way out.
-        st.halt();
-        std::thread::sleep(std::time::Duration::from_millis(300));
-    }
-}
-
-use rustyft8_server::audio::AudioChunk;
-use rustyft8_server::web::{DecodeStage, WebDecode, WebServer};
-
-/// Read audio until the source ends (or `seconds` pass), feeding the waterfall as each chunk
-/// arrives and handing the chunk to `decode` on a thread of its own. The waterfall's rows are
-/// stamped in corrected UTC (`utc`), so its slot lines match the decoder's slots.
-///
-/// The split matters for the web UI: a decoder pass holds its thread for up to a second at
-/// each slot mark, and on one thread the waterfall stalled for that long and then burst.
-fn run_listen<F>(src: &mut dyn AudioSource, seconds: u64, mut web: Option<WebTap>, utc: rustyft8::clock::SharedOffset, mut decode: F)
-where
-    F: FnMut(AudioChunk, Option<&WebServer>) + Send + 'static,
-{
-    let server = web.as_ref().map(|w| w.server.clone());
-    let (tx, rx) = std::sync::mpsc::channel::<AudioChunk>();
-    let worker = std::thread::Builder::new()
-        .name("decoder".into())
-        .spawn(move || {
-            for chunk in rx {
-                decode(chunk, server.as_ref());
-            }
-        })
-        .expect("spawn decoder thread");
-
+    stop_on_ctrl_c();
     let start = std::time::Instant::now();
     loop {
-        if (seconds > 0 && start.elapsed().as_secs() >= seconds) || stopping() {
+        if (*seconds > 0 && start.elapsed().as_secs() >= *seconds) || stopping() {
             break;
         }
         match src.next_chunk() {
             Ok(Some(c)) if c.samples.is_empty() => {}
-            Ok(Some(c)) => {
-                if let Some(w) = web.as_mut() {
-                    w.push(&c.samples, utc.system_to_utc(c.time));
-                }
-                if tx.send(c).is_err() {
-                    break; // the decoder thread died; its panic is reported below
-                }
-            }
+            Ok(Some(c)) => decoding.push(c),
             Ok(None) => {
                 eprintln!("source ended");
                 break;
@@ -1142,50 +653,6 @@ where
                 eprintln!("audio error: {e}");
                 break;
             }
-        }
-    }
-    drop(tx); // let the decoder finish what it has, then stop
-    if worker.join().is_err() {
-        eprintln!("the decoder thread panicked");
-    }
-}
-
-/// FT4 has no streaming decoder yet, so buffer whole slots and decode them.
-fn ft4_decoder(
-    depth: i32,
-    mut enricher: Option<rustyft8_server::enrich::Enricher>,
-) -> impl FnMut(AudioChunk, Option<&WebServer>) + Send + 'static {
-    use rustyft8::ft4::decode::{Decoder as Ft4Decoder, Params as Ft4Params};
-    const SLOT: usize = 21 * 3456; // what WSJT-X buffers for one FT4 slot
-
-    let mut dec = Ft4Decoder::new();
-    let params = Ft4Params { depth, ..Ft4Params::default() };
-    let mut buf: Vec<f32> = Vec::with_capacity(SLOT);
-    let mut buf_time = 0.0; // system time of buf[0]
-    move |c, server| {
-        if buf.is_empty() {
-            buf_time = c.time;
-        }
-        buf.extend(c.samples);
-        // FT4 slots start every 7.5 s; decode whenever a slot's worth has arrived.
-        while buf.len() >= SLOT {
-            let slot: Vec<f32> = buf.drain(..SLOT).collect();
-            let found = dec.decode(&slot, &params);
-            for d in &found {
-                println!("{:>4} {:>5.1} {:>5.0} ~  {}", d.snr, d.dt, d.freq, d.message);
-            }
-            if let Some(server) = server {
-                let list: Vec<_> = found
-                    .into_iter()
-                    .map(|d| {
-                        let info = enricher.as_mut().and_then(|e| e.enrich(&d.message));
-                        WebDecode { snr: d.snr, dt: d.dt, freq: d.freq, message: d.message, ap: 0, info }
-                    })
-                    .collect();
-                // Not slot-aligned yet, so this is when the buffer began.
-                server.send_decodes("FT4", buf_time, DecodeStage::Final, &list);
-            }
-            buf_time += SLOT as f64 / 12_000.0;
         }
     }
 }

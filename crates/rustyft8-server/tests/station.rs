@@ -529,7 +529,7 @@ fn the_websocket_drives_the_station() {
     send(&mut ws, r#"{"type":"set_dial","hz":14074000}"#);
     let r = next(&mut ws);
     assert_eq!((r["type"].as_str(), r["request"].as_str()), (Some("error"), Some("set_dial")));
-    assert!(r["message"].as_str().unwrap().contains("--rigctld"));
+    assert!(r["message"].as_str().unwrap().contains("no rig control"));
 }
 
 #[test]
