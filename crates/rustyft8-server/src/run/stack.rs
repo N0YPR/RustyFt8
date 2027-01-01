@@ -72,13 +72,23 @@ pub fn open_source(r: &RadioSettings, now: f64) -> Result<(Box<dyn AudioSource>,
             #[cfg(not(feature = "icom"))]
             Err("this build has no Icom support".into())
         }
+        Source::Websdr => {
+            #[cfg(feature = "websdr")]
+            {
+                use crate::audio::websdr::{WebSdrConfig, WebSdrSource};
+                let cfg = WebSdrConfig { host: r.host.clone(), port: r.port_or_default(), freq_khz: r.freq };
+                Ok((Box::new(WebSdrSource::connect(cfg).map_err(|e| e.to_string())?), None))
+            }
+            #[cfg(not(feature = "websdr"))]
+            Err("this build has no WebSDR support".into())
+        }
         Source::File => Ok((Box::new(LoopedFile::open(&r.file, now).map_err(|e| e.to_string())?), None)),
     }
 }
 
 /// A network receiver's dial frequency, Hz, which is fixed while it is connected.
 pub fn fixed_dial(r: &RadioSettings) -> Option<f64> {
-    matches!(r.source, Source::Openwebrx | Source::Kiwisdr).then_some(r.freq * 1000.0)
+    matches!(r.source, Source::Openwebrx | Source::Kiwisdr | Source::Websdr).then_some(r.freq * 1000.0)
 }
 
 /// A transmitter: where its audio goes and how the radio is keyed.

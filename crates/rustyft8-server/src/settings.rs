@@ -52,6 +52,7 @@ pub enum Source {
     Icom,
     Openwebrx,
     Kiwisdr,
+    Websdr,
     File,
 }
 
@@ -62,6 +63,7 @@ impl Source {
             Source::Icom => "icom",
             Source::Openwebrx => "openwebrx",
             Source::Kiwisdr => "kiwisdr",
+            Source::Websdr => "websdr",
             Source::File => "file",
         }
     }
@@ -116,6 +118,7 @@ impl RadioSettings {
     pub fn port_or_default(&self) -> u16 {
         match (self.port, self.source) {
             (0, Source::Icom) => 50001,
+            (0, Source::Websdr) => 8901,
             (0, _) => 8073,
             (p, _) => p,
         }
@@ -234,7 +237,7 @@ impl Settings {
             err("station", "grid", e);
         }
         let r = &self.radio;
-        let need_host = matches!(r.source, Source::Icom | Source::Openwebrx | Source::Kiwisdr);
+        let need_host = matches!(r.source, Source::Icom | Source::Openwebrx | Source::Kiwisdr | Source::Websdr);
         if need_host && r.host.trim().is_empty() {
             err("radio", "host", format!("{} needs the host name or address", r.source.name()));
         }
@@ -244,7 +247,7 @@ impl Settings {
         if r.source == Source::File && r.file.trim().is_empty() {
             err("radio", "file", "give the WAV file to replay".into());
         }
-        if matches!(r.source, Source::Openwebrx | Source::Kiwisdr) && !(r.freq.is_finite() && r.freq > 0.0) {
+        if matches!(r.source, Source::Openwebrx | Source::Kiwisdr | Source::Websdr) && !(r.freq.is_finite() && r.freq > 0.0) {
             err("radio", "freq", "the dial frequency, in kHz, e.g. 14074".into());
         }
         let t = &self.transmit;
@@ -277,7 +280,12 @@ impl Settings {
     pub fn normalise(&mut self) {
         self.station.call = self.station.call.trim().to_uppercase();
         self.station.grid = self.station.grid.trim().to_uppercase();
-        self.radio.host = self.radio.host.trim().to_string();
+        // A receiver's web page pasted as its address: the host, and its port if it has one.
+        let (host, port) = crate::audio::split_address(&self.radio.host);
+        self.radio.host = host;
+        if let Some(p) = port {
+            self.radio.port = p;
+        }
         self.radio.user = self.radio.user.trim().to_string();
     }
 }
@@ -370,6 +378,14 @@ impl SettingsFile {
             settings.station.call = call;
             settings.station.grid = grid;
             set_changed(&mut doc, &Settings::default(), &settings);
+            dirty = true;
+        }
+        // Tidy what was typed by hand as the menu would (a page URL as a receiver's address
+        // becomes its host and port), and keep it tidied.
+        let typed = settings.clone();
+        settings.normalise();
+        if settings != typed {
+            set_changed(&mut doc, &typed, &settings);
             dirty = true;
         }
         settings.validate().map_err(|e| at(format!("\n{}", describe(&e))))?;
@@ -779,5 +795,34 @@ mod tests {
         for bad in [serde_json::json!({ "radoi": {} }), serde_json::json!({ "radio": { "sorce": "icom" } }), serde_json::json!({ "decode": { "depth": "deep" } }), serde_json::json!(3)] {
             assert!(s.with_changes(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_websdr_needs_its_address_and_dial_and_takes_a_pasted_page_url() {
+        let mut s = Settings::default();
+        s.radio.source = Source::Websdr;
+        s.radio.freq = 0.0;
+        let fields: Vec<_> = s.validate().unwrap_err().iter().map(|e| e.field).collect();
+        assert_eq!(fields, ["host", "freq"]);
+        s.radio.host = "http://websdr2.sdrutah.org:8902/index1a.html?tune=14290usb".into();
+        s.radio.freq = 14074.0;
+        s.normalise();
+        assert_eq!((s.radio.host.as_str(), s.radio.port), ("websdr2.sdrutah.org", 8902));
+        assert_eq!(s.validate(), Ok(()));
+        s.radio.port = 0;
+        assert_eq!(s.radio.port_or_default(), 8901);
+        s.transmit.wav = "/tmp/tx".into();
+        assert_eq!(s.validate(), Ok(()), "receive from a WebSDR, transmit elsewhere");
+    }
+
+    #[test]
+    fn a_page_url_typed_into_the_file_becomes_the_host_and_port() {
+        let d = Dir::new("url");
+        let path = d.file("server.toml");
+        std::fs::write(&path, "[radio]\nsource = \"websdr\"\nhost = \"http://websdr2.sdrutah.org:8902/index1a.html?tune=14290usb\"  # the page\nfreq = 14074.0\n").unwrap();
+        let (f, _) = SettingsFile::open(&path, None).unwrap();
+        assert_eq!((f.settings().radio.host.as_str(), f.settings().radio.port), ("websdr2.sdrutah.org", 8902));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("host = \"websdr2.sdrutah.org\"") && text.contains("# the page"), "saved tidied, comment kept: {text}");
     }
 }

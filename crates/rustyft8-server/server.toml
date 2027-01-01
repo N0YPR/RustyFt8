@@ -16,17 +16,17 @@ cty = ""                      # cty.dat for countries; empty: the newer of the b
                               # and ~/.rustyft8/cty.dat (`rustyft8 update-cty`)
 
 [radio]
-# Where the audio comes from: soundcard, icom, openwebrx, kiwisdr or file. `icom` is an Icom
-# radio on the network (IC-705, IC-9700, ...), which then also transmits and is controlled
-# by CI-V.
+# Where the audio comes from: soundcard, icom, openwebrx, kiwisdr, websdr or file. `icom` is
+# an Icom radio on the network (IC-705, IC-9700, ...), which then also transmits and is
+# controlled by CI-V; `websdr` a public WebSDR (set host to its address or its page's URL).
 source = "soundcard"
 device = ""                   # soundcard: input device (`rustyft8 devices`); empty: default
 channel = "left"              # soundcard: left, right or mono
-host = ""                     # icom, openwebrx, kiwisdr: name or address
-port = 0                      # 0: 8073, or the radio's control port 50001 for icom
+host = ""                     # icom, openwebrx, kiwisdr, websdr: name, address or page URL
+port = 0                      # 0: 8073; 50001 for icom; 8901 for websdr
 user = ""                     # icom: the network user name set on the radio
 password = ""                 # icom: its password
-freq = 7074.0                 # openwebrx, kiwisdr: dial frequency, kHz
+freq = 7074.0                 # openwebrx, kiwisdr, websdr: dial frequency, kHz
 file = ""                     # file: a WAV recording, replayed in real time and looped
 
 [transmit]

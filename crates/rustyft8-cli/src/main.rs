@@ -250,18 +250,18 @@ enum Cmd {
 /// Where the audio comes from and how it is decoded: shared by `listen` and `server`.
 #[derive(clap::Args)]
 struct RxArgs {
-    /// Where the audio comes from: soundcard, icom, openwebrx, kiwisdr or file. `icom` is an
-    /// Icom radio over the network (IC-705, IC-9700, ...); `server` then also transmits
-    /// through it and controls it by CI-V
+    /// Where the audio comes from: soundcard, icom, openwebrx, kiwisdr, websdr or file. `icom`
+    /// is an Icom radio over the network (IC-705, IC-9700, ...); `websdr` a public WebSDR
     #[arg(long, default_value = "soundcard")]
     source: String,
     /// WAV file for `--source file`, replayed in real time and looped
     #[arg(long)]
     file: Option<String>,
-    /// Host name or address of the radio or network receiver (icom, openwebrx, kiwisdr)
+    /// Host name or address of the radio or network receiver (icom, openwebrx, kiwisdr,
+    /// websdr); for a WebSDR, its page's URL works too
     #[arg(long, default_value = "")]
     host: String,
-    /// Its port: 8073 by default, or the radio's control port (50001) for icom
+    /// Its port: 8073 by default, 50001 for icom, 8901 for websdr
     #[arg(long)]
     port: Option<u16>,
     /// The network user name set on the Icom radio
@@ -645,8 +645,9 @@ fn listen(rx: &RxArgs) {
         "icom" => Source::Icom,
         "openwebrx" => Source::Openwebrx,
         "kiwisdr" => Source::Kiwisdr,
+        "websdr" => Source::Websdr,
         "file" => Source::File,
-        other => fail(format!("--source must be soundcard, icom, openwebrx, kiwisdr or file (got {other})")),
+        other => fail(format!("--source must be soundcard, icom, openwebrx, kiwisdr, websdr or file (got {other})")),
     };
     let channel = match channel.as_str() {
         "left" => Channel::Left,
@@ -672,8 +673,10 @@ fn listen(rx: &RxArgs) {
         file: file.clone().unwrap_or_default(),
     };
     // The same checks as the server's settings, in the options' words.
-    let mut s = Settings { radio: radio.clone(), ..Settings::default() };
+    let mut s = Settings { radio, ..Settings::default() };
     s.decode.depth = *depth;
+    s.normalise();
+    let radio = s.radio.clone();
     if let Err(errs) = s.validate() {
         let word = |f: &str| match f {
             "user" => "--icom-user".to_string(),

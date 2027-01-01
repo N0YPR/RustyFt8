@@ -10,13 +10,18 @@
 //! +-1.0, played to a sound card or written to a file.
 
 pub mod file;
-#[cfg(any(feature = "kiwisdr", feature = "openwebrx"))]
+#[cfg(any(feature = "kiwisdr", feature = "openwebrx", feature = "websdr"))]
 mod handshake;
 #[cfg(feature = "openwebrx")]
 pub mod openwebrx;
 #[cfg(feature = "kiwisdr")]
 pub mod kiwisdr;
 pub mod resample;
+pub mod arrival;
+#[cfg(any(feature = "openwebrx", feature = "websdr"))]
+mod ws;
+#[cfg(feature = "websdr")]
+pub mod websdr;
 pub mod sink;
 #[cfg(feature = "soundcard")]
 pub mod soundcard;
@@ -73,3 +78,37 @@ impl std::fmt::Display for AudioError {
 }
 
 impl std::error::Error for AudioError {}
+
+/// A receiver's address as people paste it: `host`, `host:port`, or the URL of its web page
+/// (`http://host:port/index.html?tune=14074usb`). Returns the host and the port, if one was
+/// given.
+pub fn split_address(s: &str) -> (String, Option<u16>) {
+    let s = s.trim();
+    let s = s.split_once("://").map_or(s, |(_, rest)| rest);
+    let s = s.split(['/', '?', '#']).next().unwrap_or("");
+    match s.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') => match p.parse() {
+            Ok(port) => (h.to_string(), Some(port)),
+            Err(_) => (s.to_string(), None),
+        },
+        _ => (s.to_string(), None),
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::split_address;
+
+    #[test]
+    fn addresses_as_people_paste_them() {
+        let h = |s: &str| split_address(s);
+        assert_eq!(h("websdr2.sdrutah.org"), ("websdr2.sdrutah.org".into(), None));
+        assert_eq!(h(" websdr2.sdrutah.org:8902 "), ("websdr2.sdrutah.org".into(), Some(8902)));
+        assert_eq!(h("http://websdr2.sdrutah.org:8902/index1a.html?tune=14290usb"), ("websdr2.sdrutah.org".into(), Some(8902)));
+        assert_eq!(h("http://websdr.ewi.utwente.nl:8901/"), ("websdr.ewi.utwente.nl".into(), Some(8901)));
+        assert_eq!(h("https://example.org/websdr"), ("example.org".into(), None));
+        assert_eq!(h("192.168.1.50:50001"), ("192.168.1.50".into(), Some(50001)));
+        assert_eq!(h(""), ("".into(), None));
+    }
+}
+

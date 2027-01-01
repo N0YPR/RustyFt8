@@ -42,7 +42,8 @@ device's display settings. Change anything and **Save**: the server checks it al
 puts it into effect: a new radio or transmitter connects without a restart, and the status at
 the top of the Radio and Transmit sections shows it connecting, working, or the problem (the
 server keeps trying). What the server refuses is shown next to the setting, and nothing is
-changed; **Discard** puts the form back. Each audio source asks only for what it needs, and
+changed; **Discard** puts the form back. Each audio source asks only for what it needs (for a
+WebSDR, its address, or just paste the URL of its page, and the dial), and
 sound cards are chosen from the ones the server has. The radio's network password is never
 shown: only whether it is set, and a new one is sent only when changed. A change that needs a
 restart (where the web UI is served) says so. With a login, the web password is changed here,
@@ -54,8 +55,9 @@ and Log out is here.
 - [a radio that cannot be reached shows why, and the server keeps trying](tests/settings.spec.js#L64)
 - [each source asks for what it needs](tests/settings.spec.js#L71)
 - [the radio's password is never shown, and is sent only when changed](tests/settings.spec.js#L84)
-- [a change that needs a restart says so](tests/settings.spec.js#L100)
-- [the password can be changed, and Log out is here](tests/settings.spec.js#L110)
+- [a WebSDR is chosen by pasting its page's address](tests/settings.spec.js#L100)
+- [a change that needs a restart says so](tests/settings.spec.js#L113)
+- [the password can be changed, and Log out is here](tests/settings.spec.js#L123)
 
 ## Connection
 

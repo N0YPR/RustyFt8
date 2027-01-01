@@ -25,6 +25,7 @@ from:
 | `SoundCardSource` | live capture via [`cpal`] (feature `soundcard`, on by default): a rig's USB codec, an outboard interface, or a virtual cable fed by SDR software. This is the path WSJT-X uses in the usual case |
 | `KiwiSource` | a [KiwiSDR](http://kiwisdr.com) network receiver (feature `kiwisdr`, on by default): a live signal with no radio and no sound card |
 | `OpenWebRxSource` | an [OpenWebRX+](https://github.com/luarvique/openwebrx) network receiver (feature `openwebrx`, on by default) |
+| `WebSdrSource` | a public [WebSDR](http://websdr.org) (PA3FWM's software; feature `websdr`, on by default) |
 | network (IC-705 over WLAN, TCI) | not yet implemented |
 
 ### OpenWebRX+
@@ -51,6 +52,30 @@ does the arithmetic. Audio is IMA ADPCM (a published standard) or raw PCM, both 
 
 Verified live: 32 FT8 decodes in 27 s from a receiver in France. [ReceiverBook](https://www.receiverbook.de/)
 lists public receivers.
+
+### WebSDR
+
+The most common public web receiver; there are dozens around the world (websdr.org lists
+them). Give its address, or paste the URL of its page, and the dial:
+
+```sh
+rustyft8 listen --source websdr --host "http://websdr2.sdrutah.org:8902/index1a.html" --freq 14074
+```
+
+or in `server.toml`, `[radio] source = "websdr"`, `host` and `freq` (the settings menu takes the
+same). The client reads the server's band list (`/tmp/bandinfo.js`), picks the band holding
+the dial and the FT8 passband (or says which bands the server has), opens the audio websocket
+(`/~~stream?v=11`) and tunes it once: USB, 100-3500 Hz. No name is sent. The audio comes
+compressed - A-law blocks, or blocks coded with a 20-tap adaptive predictor - and is decoded
+by `websdr::codec`, resampled from the server's 8 kHz to 12 kHz, and timestamped by when it
+arrives, corrected for a server whose true sample rate is a little off its nominal one (the
+arrival clock the Icom source uses too).
+
+Verified against a real server: 40 s recorded from websdr2.sdrutah.org on 14074 kHz
+(`tests/data/websdr_20m_ft8.bin`) decodes to 120 FT8 messages (`tests/websdr_decode.rs`), and
+`rustyft8 listen` live decoded 118 in 45 s with DT around 0.1 s. `tests/websdr_client.rs` runs
+the whole client against a stand-in server. A WebSDR is a receiver only: transmit through your
+own radio in `[transmit]`.
 
 ### KiwiSDR
 
