@@ -33,6 +33,7 @@
 # rigctld = "localhost:4532"    # Hamlib's rigctld for PTT and the dial; without it, VOX (icom: CI-V)
 # data-ptt = true               # with rigctld: data PTT, so the radio takes USB audio
 # tx-level = 0.5                # fraction of full scale; keep the radio's ALC at zero
+#                               # (default: the level last set for the band in the web UI)
 # hold-tx = false               # start with Hold TX frequency on
 
 # --- PSKReporter ------------------------------------------------------------------------------

@@ -4,6 +4,7 @@
      the server's `state`; every button sends a command and waits for the next `state`. -->
 <script setup>
 import { computed, ref, watch } from "vue";
+import DriveControl from "./DriveControl.vue";
 
 const props = defineProps({ conn: Object });
 const emit = defineEmits(["identity"]);
@@ -37,6 +38,7 @@ const status = computed(() => {
   const s = st.value, q = qso.value;
   if (!s) return "Waiting for the server…";
   if (!q) return "This server has no station.";
+  if (s.auto_drive?.running) return "Setting the drive from the radio's meters…";
   const going = s.transmitting && !s.tone ? s.tx_msg : null;
   if (q.partner) {
     const p = q.partner, what = STEP[q.tx_number];
@@ -105,6 +107,7 @@ function sendFree() {
       <button v-if="st?.rig_control" type="button" class="btn btn-sm btn-outline-secondary" :disabled="!can || st?.atu_tuning"
         title="Run the radio's antenna tuner" @click="send('atu_tune')">ATU</button>
     </div>
+    <DriveControl :conn="conn" />
   </section>
 </template>
 

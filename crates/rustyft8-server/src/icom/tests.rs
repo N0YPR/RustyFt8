@@ -41,9 +41,11 @@ struct Model {
     radios: usize,
     /// Bytes a frequency is written in (6 on an IC-905).
     freq_len: usize,
+    /// The meter sub-commands it answers (others it refuses with FA).
+    meters: &'static [u8],
 }
 
-const IC705: Model = Model { radios: 1, freq_len: 5 };
+const IC705: Model = Model { radios: 1, freq_len: 5, meters: &[0x02, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16] };
 
 struct FakeRadio {
     port: u16,
@@ -282,6 +284,9 @@ impl Port {
                 }
                 [0x1c, 0x00] => answer(&[0x1c, 0x00, self.seen.lock().unwrap().ptt as u8]),
                 [0x1c, 0x01, 0x02] => answer(&[0xfa]), // no tuner fitted
+                // Meters: 120 on every one it has (S9, ALC at the top of its zone, ...).
+                [0x15, sub] if self.model.meters.contains(sub) => answer(&[0x15, *sub, 0x01, 0x20]),
+                [0x15, _] => answer(&[0xfa]),
                 _ => continue,
             };
             // Our own command echoed first, as a CI-V bus does, then the answer.
@@ -353,7 +358,7 @@ fn a_whole_session_with_a_fake_radio() {
 fn a_server_with_several_radios_and_six_byte_frequencies() {
     // As an IC-905 behind a PC server listing two radios would look: the first is used, and
     // frequencies are set in the six bytes the radio itself writes them in.
-    let radio = FakeRadio::start_as(Model { radios: 2, freq_len: 6 });
+    let radio = FakeRadio::start_as(Model { radios: 2, freq_len: 6, ..IC705 });
     let icom = Icom::connect(&radio.config(PASSWORD)).expect("connect");
     assert_eq!(icom.name(), "IC-705", "the first radio listed");
     let mut rig = icom.rig();
@@ -372,6 +377,28 @@ fn ten_ghz_needs_six_bytes_even_on_a_five_byte_radio() {
     assert_eq!(radio.seen.lock().unwrap().set_freq_len, 5);
     rig.set_dial(10_368_100_000.0).unwrap();
     assert_eq!(radio.seen.lock().unwrap().set_freq_len, 6);
+}
+
+#[test]
+fn only_the_meters_the_radio_answers_for_are_offered() {
+    use crate::rig::MeterKind;
+    let radio = FakeRadio::start();
+    let icom = Icom::connect(&radio.config(PASSWORD)).expect("connect");
+    let mut rig = icom.rig();
+    let all = [MeterKind::S, MeterKind::Power, MeterKind::Swr, MeterKind::Alc, MeterKind::Comp, MeterKind::Voltage, MeterKind::Current];
+    assert_eq!(rig.meter_kinds(), all.to_vec());
+    let m = rig.meters().unwrap();
+    let get = |k| m.iter().find(|r| r.kind == k).unwrap();
+    assert_eq!(get(MeterKind::S).value, Some(0.0), "120 is S9");
+    assert_eq!(get(MeterKind::Swr).value, Some(3.0));
+    assert_eq!(get(MeterKind::Alc).value, Some(100.0), "the top of the ALC zone");
+    assert_eq!(get(MeterKind::Voltage).value, None, "a bar only");
+    assert!((get(MeterKind::Power).level - 120.0 / 255.0).abs() < 1e-6);
+
+    // A receiver: S-meter only.
+    let radio = FakeRadio::start_as(Model { meters: &[0x02], ..IC705 });
+    let icom = Icom::connect(&radio.config(PASSWORD)).expect("connect");
+    assert_eq!(icom.rig().meter_kinds(), vec![MeterKind::S]);
 }
 
 #[test]

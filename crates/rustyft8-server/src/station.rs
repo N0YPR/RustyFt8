@@ -19,12 +19,19 @@
 //! [`call_cq`](Station::call_cq) turn it on, as double-clicking a decode or pressing CQ does in
 //! WSJT-X; a raw message needs [`enable_tx`](Station::enable_tx) as well. Turning Enable TX off
 //! lets the current transmission finish; [`halt`](Station::halt) cuts it short and unkeys.
+//!
+//! The transmit level (drive) can be changed at any time, at once even while a tone is going
+//! out, and is remembered per band. With a radio that reports its meters (an Icom by CI-V),
+//! they are read several times a second and [`auto_drive`](Station::auto_drive) finds the level
+//! from them; with any other radio there are no meters and nothing is set automatically.
 
 use crate::qso::{Progress, QsoConfig, QsoEngine, QsoEvent, QsoRecord, Rx};
-use crate::rig::RigControl;
+use crate::drive::{self, DriveLevels, Limit, Point, Step, Sweep, SweepConfig};
+use crate::rig::{MeterKind, MeterReading, RigControl};
 use crate::tx::{ft8_waveform, TxEvent, TxRequest, TxRunner, TxSource};
 use rustyft8::{Decoder, Params};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -104,11 +111,32 @@ pub struct StationState {
     pub rig_control: bool,
     /// Transmitting is possible: a transmitter is attached and a callsign is set.
     pub can_transmit: bool,
+    /// The transmit level, a fraction of full scale ([`Station::set_tx_level`]).
+    pub tx_level: f32,
+    /// The meters the radio reports, read several times a second and sent as
+    /// [`StationEvent::Meters`]; empty when it reports none.
+    pub meters: Vec<MeterKind>,
+    /// [`Station::auto_drive`] is possible: a transmitter, and a radio that reports output
+    /// power or ALC.
+    pub can_auto_drive: bool,
+    /// Automatic drive setting: running, and how the last one ended.
+    pub auto_drive: AutoDrive,
     pub qso: QsoState,
+}
+
+/// The state of [`Station::auto_drive`].
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "web", derive(serde::Serialize))]
+pub struct AutoDrive {
+    pub running: bool,
+    /// How the last run ended, for the operator ("Drive set to -9 dB: ALC rose at -7 dB").
+    pub result: Option<String>,
 }
 
 /// What a station tells its UI.
 #[derive(Clone, Debug, PartialEq)]
+// The state is the big one and the most frequent; boxing it would only add an allocation.
+#[allow(clippy::large_enum_variant)]
 pub enum StationEvent {
     /// Something in the station's state changed: the frequencies (set by a UI, or the engine
     /// moving TX), Enable TX, transmitting, or the QSO.
@@ -118,6 +146,8 @@ pub enum StationEvent {
     TxFailed(String),
     /// A QSO was completed and should be logged.
     Logged(QsoRecord),
+    /// The radio's meters, read just now (only from a radio that reports them).
+    Meters(Vec<MeterReading>),
 }
 
 type Emit = Arc<dyn Fn(StationEvent) + Send + Sync>;
@@ -138,6 +168,17 @@ struct Inner {
     rig: Option<Arc<Mutex<Box<dyn RigControl>>>>,
     /// Where [`set_identity`](Station::set_identity) saves the callsign and grid, if anywhere.
     identity_file: Option<PathBuf>,
+    /// The transmit level now, and the level remembered for each band.
+    tx_level: f32,
+    drive: DriveLevels,
+    drive_file: Option<PathBuf>,
+    /// The meters the radio reports.
+    meter_kinds: Vec<MeterKind>,
+    auto: AutoDrive,
+    /// Set by `halt` to stop an automatic drive run.
+    auto_stop: Arc<AtomicBool>,
+    /// How long auto drive waits after each level change before reading the meters.
+    auto_settle: Duration,
     /// The state last reported, to report only changes.
     last: Option<StationState>,
 }
@@ -176,6 +217,13 @@ impl Station {
                 dial: None,
                 rig: None,
                 identity_file: None,
+                tx_level: 0.5,
+                drive: DriveLevels::default(),
+                drive_file: None,
+                meter_kinds: Vec::new(),
+                auto: AutoDrive::default(),
+                auto_stop: Arc::new(AtomicBool::new(false)),
+                auto_settle: Duration::from_millis(600),
                 last: None,
             })),
             emit: Arc::new(emit),
@@ -189,7 +237,11 @@ impl Station {
     /// to cut a transmission short, and for transmissions to be reported.
     pub fn attach_runner(&self, runner: TxRunner) {
         let runner = Arc::new(runner);
-        self.inner.lock().unwrap().runner = Some(runner.clone());
+        let level = self.with(|i| {
+            i.runner = Some(runner.clone());
+            i.tx_level
+        });
+        runner.set_level(level);
         // Forward the runner's events until the station is gone. This thread holds the station
         // only weakly, so dropping every clone of it lets the runner go too (which unkeys).
         let weak: Weak<Mutex<Inner>> = Arc::downgrade(&self.inner);
@@ -215,18 +267,43 @@ impl Station {
     /// the radio's knob shows up; [`set_dial`](Self::set_dial) and
     /// [`atu_tune`](Self::atu_tune) go through it. Give it a connection of its own, not the
     /// one keying PTT, so a slow read can never delay keying.
+    ///
+    /// A rig that reports meters has them read every [`METER_POLL`] as well, each reading
+    /// sent as [`StationEvent::Meters`].
     pub fn attach_rig(&self, rig: Box<dyn RigControl>, poll: Duration) {
+        let kinds = rig.meter_kinds();
         let ctl = Arc::new(Mutex::new(rig));
-        self.with(|i| i.rig = Some(ctl.clone()));
+        self.with(|i| {
+            i.rig = Some(ctl.clone());
+            i.meter_kinds = kinds.clone();
+        });
         self.read_dial(&ctl);
         let weak: Weak<Mutex<Inner>> = Arc::downgrade(&self.inner);
         let (emit, clock) = (self.emit.clone(), self.clock.clone());
+        let tick = if kinds.is_empty() { poll } else { METER_POLL.min(poll) };
         std::thread::Builder::new()
             .name("station-rig".into())
-            .spawn(move || loop {
-                std::thread::sleep(poll);
-                let Some(inner) = weak.upgrade() else { return };
-                Station { inner, emit: emit.clone(), clock: clock.clone() }.read_dial(&ctl);
+            .spawn(move || {
+                let mut since_dial = Duration::ZERO;
+                let mut last: Option<Vec<MeterReading>> = None;
+                loop {
+                    std::thread::sleep(tick);
+                    let Some(inner) = weak.upgrade() else { return };
+                    let st = Station { inner, emit: emit.clone(), clock: clock.clone() };
+                    since_dial += tick;
+                    if since_dial >= poll {
+                        since_dial = Duration::ZERO;
+                        st.read_dial(&ctl);
+                    }
+                    if !kinds.is_empty() {
+                        if let Ok(m) = ctl.lock().unwrap().meters() {
+                            if last.as_ref() != Some(&m) {
+                                (st.emit)(StationEvent::Meters(m.clone()));
+                                last = Some(m);
+                            }
+                        }
+                    }
+                }
             })
             .expect("spawn dial thread");
     }
@@ -250,8 +327,19 @@ impl Station {
 
     fn read_dial(&self, ctl: &Mutex<Box<dyn RigControl>>) {
         // Read without holding the station, then record. A failed read keeps the last value.
+        // On a new band, the level remembered for it comes back.
         if let Ok(hz) = ctl.lock().unwrap().dial() {
-            self.with(|i| i.dial = Some(hz.round().max(0.0) as u64));
+            let to = self.with(|i| {
+                let was = drive::band_of(i.dial);
+                i.dial = Some(hz.round().max(0.0) as u64);
+                let band = drive::band_of(i.dial);
+                let level = i.drive.get(band).filter(|&l| band != was && l != i.tx_level)?;
+                i.tx_level = level;
+                Some((i.runner.clone(), level))
+            });
+            if let Some((Some(r), level)) = to {
+                r.set_level(level);
+            }
         }
     }
 
@@ -357,6 +445,7 @@ impl Station {
     /// Stop now: cut the audio, unkey, turn Enable TX off and drop any queued raw message.
     pub fn halt(&self) {
         let runner = self.with(|i| {
+            i.auto_stop.store(true, Ordering::SeqCst);
             i.enabled = false;
             i.raw = None;
             i.engine.stop_tx();
@@ -505,6 +594,133 @@ impl Station {
             })
             .expect("spawn atu thread");
         Ok(())
+    }
+
+    /// Remember drive levels per band in `path` (read now, written on every change). The level
+    /// now is `initial` if given (the `--tx-level` option), else the one saved for this band.
+    pub fn use_drive_file(&self, path: impl Into<PathBuf>, initial: Option<f32>) {
+        let path = path.into();
+        let saved = DriveLevels::load(&path);
+        let runner = self.with(|i| {
+            i.tx_level = initial.or_else(|| saved.get(drive::band_of(i.dial))).unwrap_or(i.tx_level);
+            i.drive = saved;
+            i.drive_file = Some(path);
+            i.runner.clone()
+        });
+        if let Some(r) = runner {
+            r.set_level(self.tx_level());
+        }
+    }
+
+    /// The transmit level now, fraction of full scale.
+    pub fn tx_level(&self) -> f32 {
+        self.inner.lock().unwrap().tx_level
+    }
+
+    /// Set the transmit level (fraction of full scale, 0..=1): at once for a tone going out,
+    /// and for every transmission after. Remembered for the band the dial is on.
+    pub fn set_tx_level(&self, level: f32) -> Result<(), String> {
+        if !level.is_finite() || !(0.0..=1.0).contains(&level) {
+            return Err(format!("level {level} is outside 0..1"));
+        }
+        let (runner, file, levels) = self.with(|i| {
+            i.tx_level = level;
+            let band = drive::band_of(i.dial);
+            i.drive.set(band, level);
+            (i.runner.clone(), i.drive_file.clone(), i.drive.clone())
+        });
+        if let Some(r) = runner {
+            r.set_level(level);
+        }
+        if let Some(path) = file {
+            levels.save(&path).map_err(|e| format!("set, but not saved to {}: {e}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    /// How long [`auto_drive`](Self::auto_drive) waits after each change of level before reading
+    /// the meters: long enough for audio the radio has buffered to go out and its meters to
+    /// follow.
+    pub fn set_auto_drive_settle(&self, settle: Duration) {
+        self.inner.lock().unwrap().auto_settle = settle;
+    }
+
+    /// Find the drive level from the radio's meters, as an operator does by hand: a steady tone
+    /// at the TX frequency, raised in steps from well below full scale until ALC rises from rest
+    /// or output power stops rising, then backed off a little ([`Sweep`]). The level found is
+    /// set and remembered for the band; `auto_drive` in the state shows it running and how it
+    /// ended. [`halt`](Self::halt) stops it, leaving the level as it was. Needs a transmitter
+    /// and a radio that reports output power or ALC; refused while transmitting.
+    pub fn auto_drive(&self) -> Result<(), String> {
+        self.need_call()?;
+        let (runner, rig, freq, before, stop, settle) = {
+            let i = self.inner.lock().unwrap();
+            if !can_auto_drive(&i) {
+                return Err("automatic drive needs a radio that reports its output power or ALC (an Icom on the network)".into());
+            }
+            if i.auto.running {
+                return Err("already setting the drive".into());
+            }
+            if i.current.is_some() || i.atu_tuning {
+                return Err("transmitting: halt first, then set the drive".into());
+            }
+            (i.runner.clone().unwrap(), i.rig.clone().unwrap(), i.freqs.1 as f32, i.tx_level, i.auto_stop.clone(), i.auto_settle)
+        };
+        stop.store(false, Ordering::SeqCst);
+        self.with(|i| i.auto = AutoDrive { running: true, result: None });
+        let st = self.clone();
+        std::thread::Builder::new()
+            .name("station-auto-drive".into())
+            .spawn(move || {
+                let outcome = st.sweep(&runner, &rig, freq, &stop, settle);
+                runner.tone(false, freq);
+                let result = match outcome {
+                    Ok((limit_db, chosen_db, why)) => {
+                        let _ = st.set_tx_level(drive::db_to_level(chosen_db));
+                        match why {
+                            Limit::Alc => format!("Drive set to {chosen_db:.0} dB: ALC rose at {limit_db:.0} dB"),
+                            Limit::Power => format!("Drive set to {chosen_db:.0} dB: power stopped rising at {limit_db:.0} dB"),
+                            Limit::None => "Drive set to full scale: the radio never limited, so its own input level (USB/LAN MOD) may be set low".into(),
+                        }
+                    }
+                    Err(why) => {
+                        runner.set_level(before);
+                        why
+                    }
+                };
+                st.with(|i| i.auto = AutoDrive { running: false, result: Some(result) });
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// The steps of [`auto_drive`](Self::auto_drive): Ok((limit, chosen, why)) in dB, or why it stopped.
+    #[allow(clippy::type_complexity)]
+    fn sweep(&self, runner: &TxRunner, rig: &Mutex<Box<dyn RigControl>>, freq: f32, stop: &AtomicBool, settle: Duration) -> Result<(f32, f32, Limit), String> {
+        let mut sweep = Sweep::new(SweepConfig::default());
+        let mut db = sweep.first();
+        runner.set_level(drive::db_to_level(db));
+        runner.tone(true, freq);
+        // The first reading also waits for PTT to switch over.
+        std::thread::sleep(settle * 2);
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                return Err("Drive not changed: stopped".into());
+            }
+            if !self.inner.lock().unwrap().tone {
+                return Err("Drive not changed: the tone stopped".into());
+            }
+            let m = rig.lock().unwrap().meters().map_err(|e| format!("Drive not changed: {e}"))?;
+            let read = |k: MeterKind| m.iter().find(|r| r.kind == k).map(|r| r.level);
+            match sweep.record(Point { db, power: read(MeterKind::Power), alc: read(MeterKind::Alc) }) {
+                Step::Try(next) => {
+                    db = next;
+                    runner.set_level(drive::db_to_level(db));
+                    std::thread::sleep(settle);
+                }
+                Step::Done { limit_db, chosen_db, why } => return Ok((limit_db, chosen_db, why)),
+            }
+        }
     }
 
     /// Queue Tx1..Tx6 next, as WSJT-X's Tx buttons do.
@@ -660,6 +876,9 @@ trait EngineEvents {
 }
 impl EngineEvents for () {}
 impl EngineEvents for Option<Arc<TxRunner>> {}
+impl EngineEvents for f32 {}
+impl EngineEvents for Option<(Option<Arc<TxRunner>>, f32)> {}
+impl EngineEvents for (Option<Arc<TxRunner>>, Option<PathBuf>, DriveLevels) {}
 impl EngineEvents for Vec<QsoEvent> {
     fn events(&self) -> &[QsoEvent] {
         self
@@ -684,8 +903,19 @@ fn station_state(i: &Inner) -> StationState {
         dial: i.dial,
         rig_control: i.rig.is_some(),
         can_transmit: i.runner.is_some() && !i.engine.config().my_call.is_empty(),
+        tx_level: i.tx_level,
+        meters: i.meter_kinds.clone(),
+        can_auto_drive: can_auto_drive(i),
+        auto_drive: i.auto.clone(),
         qso: qso_state(i),
     }
+}
+
+/// How often meters are read from a radio that reports them.
+pub const METER_POLL: Duration = Duration::from_millis(250);
+
+fn can_auto_drive(i: &Inner) -> bool {
+    i.runner.is_some() && i.rig.is_some() && i.meter_kinds.iter().any(|k| matches!(k, MeterKind::Power | MeterKind::Alc))
 }
 
 /// The state, if it differs from what was last reported (and remember it).

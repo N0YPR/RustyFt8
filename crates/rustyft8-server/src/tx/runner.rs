@@ -21,6 +21,8 @@ pub enum TxCommand {
     Halt,
     /// Start or stop a tone at `freq` Hz (see [`TxScheduler::tone`]).
     Tone { on: bool, freq: f32 },
+    /// Change the output level (see [`TxScheduler::set_level`]).
+    Level(f32),
 }
 
 /// A [`TxScheduler`] ticking on its own thread. Shareable between threads (`Sync`).
@@ -47,6 +49,10 @@ impl TxRunner {
                 let events = match cmd_rx.recv_timeout(Duration::from_secs_f64(wait)) {
                     Ok(TxCommand::Halt) => scheduler.halt(),
                     Ok(TxCommand::Tone { on, freq }) => scheduler.tone(on, freq, clock()),
+                    Ok(TxCommand::Level(level)) => match scheduler.set_level(level, clock()) {
+                        Ok(()) => Vec::new(),
+                        Err(error) => vec![TxEvent::Failed { slot_start: clock(), error }],
+                    },
                     Err(RecvTimeoutError::Timeout) => scheduler.tick(clock()),
                     Err(RecvTimeoutError::Disconnected) => return, // dropping `scheduler` unkeys
                 };
@@ -69,6 +75,13 @@ impl TxRunner {
     pub fn tone(&self, on: bool, freq: f32) {
         if let Some(c) = &self.commands {
             let _ = c.send(TxCommand::Tone { on, freq });
+        }
+    }
+
+    /// Change the output level, fraction of full scale (at once for a tone going out).
+    pub fn set_level(&self, level: f32) {
+        if let Some(c) = &self.commands {
+            let _ = c.send(TxCommand::Level(level));
         }
     }
 

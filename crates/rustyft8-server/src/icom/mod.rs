@@ -164,6 +164,7 @@ impl Icom {
         // Read the dial once: it tells us how the radio writes frequencies (the IC-905 uses six
         // bytes), which setting it must match.
         let _ = crate::rig::RigControl::dial(&mut rig.clone());
+        rig.probe_meters();
 
         let session = Arc::new(Session {
             name,

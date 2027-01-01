@@ -23,8 +23,15 @@
 //!   ```json
 //!   {"type":"state","rx":1500,"tx":1500,"tx_enable":false,"hold_tx":false,"transmitting":false,"tx_msg":null,
 //!    "tone":false,"atu_tuning":false,"dial":14074000,"rig_control":true,
-//!    "can_transmit":true,"qso":{"my_call":"N0YPR",...}}
+//!    "can_transmit":true,"tx_level":0.35,"meters":["s","power","swr","alc"],
+//!    "can_auto_drive":true,"auto_drive":{"running":false,"result":null},"qso":{"my_call":"N0YPR",...}}
 //!   ```
+//!
+//!   `tx_level` is the transmit level, a fraction of full scale (`set_tx_level`). `meters`
+//!   lists the meters the radio reports (`s`, `power`, `swr`, `alc`, `comp`, `voltage`,
+//!   `current`), empty for a radio that reports none; `can_auto_drive` says `auto_drive` can
+//!   run (a radio that reports power or ALC), and `auto_drive` shows it running and how the
+//!   last run ended.
 //!
 //!   `rx`/`tx` are the audio frequencies in Hz; `tx_enable` is the Enable TX switch; `hold_tx`
 //!   keeps TX where it is when a station is answered (RX still moves onto it); `transmitting`
@@ -67,6 +74,11 @@
 //!   "spots":[{"call","grid","snr","freq","mode","time","lat","lon"}],"error":null}`. `freq`
 //!   is RF Hz; `minutes` is the window asked for; `error` says why the last query failed (the
 //!   spots are then the last good ones still inside the window).
+//! * `meters` (text): the radio's meters, several times a second while they change, only from
+//!   a radio that reports them: `{"type":"meters","meters":[{"kind":"alc","level":0.12,
+//!   "value":25.5}]}`. `level` is the needle, 0..1 of full scale; `value` is in the meter's
+//!   unit where its scale is known (S: dB relative to S9; power: % of the set power; SWR: the
+//!   ratio; ALC: % of its zone; COMP: dB), else null.
 //! * `error` (text): to the client whose request failed,
 //!   `{"type":"error","request":"transmit","message":"..."}`; and to every client when a
 //!   transmission fails (PTT refused, audio device gone), with `"request":"tx"`.
@@ -93,6 +105,12 @@
 //!   now and send a steady tone at the TX frequency until `"on":false`, `halt`, or a 60 s
 //!   limit. Independent of Enable TX; cuts short a transmission in progress. `tone` in `state`
 //!   shows it (an `error` says why if it could not start).
+//! * `set_tx_level`: `{"type":"set_tx_level","level":0.35}` - the transmit level, 0..1 of full
+//!   scale: at once for a tone going out (turn it up until the ALC shows, then back off), and
+//!   for every transmission after. Remembered for the band the dial is on.
+//! * `auto_drive`: `{"type":"auto_drive"}` - find the level from the radio's meters (only when
+//!   `can_auto_drive`): a tone, raised in steps until ALC rises or power stops rising, then
+//!   backed off. `auto_drive` in `state` shows it; `halt` stops it, leaving the level alone.
 //! * `atu_tune`: `{"type":"atu_tune"}` - start the radio's own antenna-tuner cycle through rig
 //!   control; the radio keys and stops by itself, `atu_tuning` in `state` meanwhile. Answered
 //!   with `error` if the radio cannot, or while transmitting.
@@ -223,6 +241,8 @@ enum ClientMsg {
     SetDial { hz: f64 },
     SetIdentity { call: String, grid: Option<String> },
     Tone { on: bool },
+    SetTxLevel { level: f32 },
+    AutoDrive,
     AtuTune,
     Abort,
 }
@@ -359,6 +379,10 @@ impl Shared {
             }),
             ClientMsg::SetHoldTx { on } => need("set_hold_tx").map(|s| s.set_hold_tx(on)),
             ClientMsg::Tone { on } => need("tone").and_then(|s| s.tone(on).map_err(|e| vec![error_msg("tone", &e)])),
+            ClientMsg::SetTxLevel { level } => {
+                need("set_tx_level").and_then(|s| s.set_tx_level(level).map_err(|e| vec![error_msg("set_tx_level", &e)]))
+            }
+            ClientMsg::AutoDrive => need("auto_drive").and_then(|s| s.auto_drive().map_err(|e| vec![error_msg("auto_drive", &e)])),
             ClientMsg::AtuTune => need("atu_tune").and_then(|s| s.atu_tune().map_err(|e| vec![error_msg("atu_tune", &e)])),
             ClientMsg::SetDial { hz } => {
                 need("set_dial").and_then(|s| s.set_dial(hz).map_err(|e| vec![error_msg("set_dial", &e)]))
@@ -529,6 +553,7 @@ impl WebServer {
             }
             StationEvent::TxFailed(e) => sh.broadcast(error_msg("tx", e), |_, _| {}),
             StationEvent::Logged(r) => self.send_logged(r),
+            StationEvent::Meters(m) => sh.broadcast(tagged("meters", serde_json::json!({ "meters": m })), |_, _| {}),
         }
     }
 }

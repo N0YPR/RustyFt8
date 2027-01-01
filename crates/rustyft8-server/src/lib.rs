@@ -12,6 +12,7 @@
 //! * [`waterfall`] - spectrum rows for a waterfall display.
 //! * `web` - the HTTP/websocket interface a browser UI talks to (feature `web`, experimental).
 //! * [`tx`] - transmitting: encoding, PTT and slot timing.
+//! * [`drive`] - the transmit level per band, and finding it from the radio's meters.
 //! * [`rig`] - radio control: PTT, frequency and mode via Hamlib's `rigctld`.
 //! * `icom` - Icom radios over the network: audio both ways and CI-V, nothing in between
 //!   (feature `icom`).
@@ -28,6 +29,7 @@ pub mod waterfall;
 #[cfg(feature = "web")]
 pub mod web;
 pub mod tx;
+pub mod drive;
 pub mod rig;
 #[cfg(feature = "icom")]
 pub mod icom;

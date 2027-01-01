@@ -27,6 +27,9 @@ export class FakeStation {
    * @param {number|null} [opts.dial] dial frequency, Hz
    * @param {boolean} [opts.rigControl]
    * @param {boolean} [opts.transmitter] a transmitter is attached (--tx-device)
+   * @param {string[]} [opts.meters] meters the radio reports ("s", "power", "swr", "alc",
+   *   "comp", "voltage", "current"); none by default, as with any radio but an Icom
+   * @param {number} [opts.txLevel] transmit level, fraction of full scale
    */
   constructor(opts = {}) {
     this.clients = new Set();
@@ -36,6 +39,7 @@ export class FakeStation {
       rx: 1500, tx: 1500, tx_enable: false, hold_tx: false, transmitting: false, tx_msg: null,
       tone: false, atu_tuning: false, dial: opts.dial === undefined ? 14_074_000 : opts.dial,
       rig_control: opts.rigControl ?? true,
+      tx_level: opts.txLevel ?? 0.5, meters: opts.meters ?? [], auto_drive: { running: false, result: null },
     };
     this.transmitter = opts.transmitter ?? true;
     this.qso = {
@@ -80,8 +84,20 @@ export class FakeStation {
   stateMsg() {
     return {
       type: "state", ...this.s, can_transmit: this.transmitter && !!this.qso.my_call,
+      can_auto_drive: this.transmitter && this.s.meters.some((k) => k === "power" || k === "alc"),
+      auto_drive: { ...this.s.auto_drive },
       qso: { ...this.qso, messages: [...this.qso.messages] },
     };
+  }
+
+  /** The radio's meters, as the server sends them: [{kind, level, value}]. */
+  sendMeters(meters) {
+    this.broadcast({ type: "meters", meters });
+  }
+
+  /** End an automatic drive run as the server would: the level found, and why. */
+  finishAutoDrive(level, result = `Drive set to ${Math.round(20 * Math.log10(level))} dB: ALC rose`) {
+    this.set({ tone: false, transmitting: false, tx_level: level, auto_drive: { running: false, result } });
   }
 
   pushState() {
@@ -148,8 +164,19 @@ export class FakeStation {
       case "enable_tx":
         if (m.on && !needTx()) return;
         return this.set({ tx_enable: !!m.on });
-      case "halt":
-        return this.set({ tx_enable: false, transmitting: false, tx_msg: null, tone: false, qso: { raw: null } });
+      case "halt": {
+        const auto = this.s.auto_drive.running ? { auto_drive: { running: false, result: "Drive not changed: stopped" } } : {};
+        return this.set({ tx_enable: false, transmitting: false, tx_msg: null, tone: false, qso: { raw: null }, ...auto });
+      }
+      case "set_tx_level":
+        if (!(m.level >= 0 && m.level <= 1)) return err(`level ${m.level} is outside 0..1`);
+        return this.set({ tx_level: m.level });
+      case "auto_drive":
+        if (!needTx()) return;
+        if (!this.stateMsg().can_auto_drive) return err("automatic drive needs a radio that reports its output power or ALC");
+        if (this.s.auto_drive.running) return err("already setting the drive");
+        if (this.s.transmitting) return err("transmitting: halt first, then set the drive");
+        return this.set({ tone: true, transmitting: true, tx_msg: null, auto_drive: { running: true, result: null } });
       case "transmit": {
         if (!needTx()) return;
         const msg = String(m.msg ?? "").trim().toUpperCase();
