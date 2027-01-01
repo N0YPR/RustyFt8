@@ -297,18 +297,16 @@ struct Catchup {
 }
 
 impl Catchup {
-    /// The `state` message.
+    /// The `state` message: the station's whole state as it serialises, so a field added to
+    /// [`StationState`] reaches the clients without being listed here too.
     fn state_msg(&self) -> Utf8Bytes {
         match &self.station {
-            Some(s) => tagged("state", serde_json::json!({
-                "rx": s.rx, "tx": s.tx, "tx_enable": s.tx_enable, "hold_tx": s.hold_tx, "transmitting": s.transmitting, "tx_msg": s.tx_msg,
-                "tone": s.tone, "atu_tuning": s.atu_tuning, "dial": s.dial, "rig_control": s.rig_control,
-                "can_transmit": s.can_transmit, "qso": s.qso,
-            })),
+            Some(s) => tagged("state", s),
             None => tagged("state", serde_json::json!({
                 "rx": self.freqs.rx, "tx": self.freqs.tx, "tx_enable": false, "hold_tx": false, "transmitting": false, "tx_msg": null,
                 "tone": false, "atu_tuning": false, "dial": null, "rig_control": false,
-                "can_transmit": false, "qso": null,
+                "can_transmit": false, "tx_level": 0.5, "meters": [], "can_auto_drive": false,
+                "auto_drive": { "running": false, "result": null }, "qso": null,
             })),
         }
     }
