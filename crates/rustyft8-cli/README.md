@@ -69,8 +69,8 @@ Output is `SNR  DT  Hz ~ message`, with a trailing `a` for an a-priori decode or
 from the optional rescue pass. Decodes go to stdout and status to stderr, so redirecting stdout
 keeps just the decodes. It runs until interrupted; `--seconds N` stops on its own.
 
-`server` takes the same source options and runs the whole station behind a web UI, reading any
-of its options from `~/.rustyft8/server.toml` ([example](server.example.toml)); see
+`server` runs the whole station behind a web UI, set up in its settings file,
+`~/.rustyft8/server.toml` ([template](../rustyft8-server/server.toml)); see
 [`rustyft8-server`](../rustyft8-server/README.md#waterfall-and-web---the-browser-ui-experimental).
 
 Useful flags: `--ft4` for FT4, `-d 1..3` for decoding depth, `--channel right|mono` for a

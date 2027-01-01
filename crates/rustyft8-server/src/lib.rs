@@ -28,6 +28,8 @@ pub mod qso;
 pub mod waterfall;
 #[cfg(feature = "web")]
 pub mod web;
+#[cfg(feature = "web")]
+pub mod settings;
 pub mod tx;
 pub mod drive;
 pub mod rig;

@@ -135,7 +135,7 @@ Client to server:
 | Message | Does |
 |---|---|
 | `{"type":"set_freq","rx":1234}` (or `tx`, or both) | moves RX/TX for everyone (answered by `state`); RX steers the decoder as in WSJT-X |
-| `{"type":"set_identity","call":"N0YPR","grid":"DN70"}` | own callsign and grid (grid optional, 4 or 6 characters), from the UI; saved to `~/.rustyft8/station.json` for next time. Refused mid-QSO. Until a callsign is set, nothing transmits and the transmit commands answer `error` |
+| `{"type":"set_identity","call":"N0YPR","grid":"DN70"}` | own callsign and grid (grid optional, 4 or 6 characters), from the UI; kept in the settings file for next time. Refused mid-QSO. Until a callsign is set, nothing transmits and the transmit commands answer `error` |
 | `{"type":"enable_tx","on":true}` | the Enable TX switch; off lets a transmission in progress finish |
 | `{"type":"halt"}` | stop now: cut the audio, unkey, Enable TX off, drop any queued raw message |
 | `{"type":"transmit","msg":"CQ N0YPR DN70","freq":1500,"slot":"even","repeat":false}` | a raw message; `freq` defaults to TX, `slot` (`even`/`odd`/`next`) to `next`. Goes out once Enable TX is on; stops the QSO engine transmitting. Refused with `error` if it would not go out as written |
@@ -149,9 +149,9 @@ Client to server:
 | `{"type":"abort"}` | forget the current QSO, Enable TX off |
 | `{"type":"get_state"}` | answered with `state`, to this client only |
 
-With `--web` there is always a station, so a UI can set the callsign and grid even when the
-server only listens; `can_transmit` in `state` is true once a transmitter is attached
-(`--tx-device` or `--tx-wav`) and a callsign is set. `--call`/`--grid` override the saved ones.
+There is always a station, so a UI can set the callsign and grid even when the server only
+listens; `can_transmit` in `state` is true once a transmitter is attached (`[transmit]` device
+or wav, or an Icom) and a callsign is set.
 
 The raw command and the QSO engine never drive the radio together: queuing a raw message stops
 the engine transmitting, and `answer`/`call_cq` drop a queued raw message. Nothing transmits
@@ -163,35 +163,38 @@ than holding anyone up. Decodes are not lost that way: the server keeps the last
 them and replays them to every client that connects, and again to one that fell behind, so
 clients drop a decode they already have (same slot, frequency and text).
 
-Try it without a radio, then open the printed address on a phone on the same network:
+### Settings
 
-```sh
-rustyft8 server --source file --file some_slot.wav
+`rustyft8 server` takes no options but `--config PATH`: everything is in its settings file,
+`~/.rustyft8/server.toml`, in sections (`[station]`, `[radio]`, `[transmit]`, `[clock]`,
+`[decode]`, `[pskreporter]`, `[web]`). The first run writes it with every setting at its default
+and a comment on each ([the template](server.toml)); edit it while the server is stopped. The
+callsign and grid set in the web UI are saved there too. `settings::SettingsFile` reads it,
+checks it (a typo or a missing setting is an error naming it), and writes changes back without
+disturbing your comments or layout, readable by you alone, since it holds the radio's password.
+A flat file of option names from before sections, and a callsign in `station.json`, are taken
+over on first run (the old file is kept as `server.toml.bak`).
+
+Try it without a radio: set the source to a recording and transmissions to WAV files,
+
+```toml
+[station]
+call = "N0YPR"
+
+[radio]
+source = "file"
+file = "some_slot.wav"
+
+[transmit]
+wav = "/tmp/tx"
 ```
 
-`server` takes every `listen` source, and serves on 0.0.0.0:8080 unless `--web` says otherwise. The file is looped in real time from the next slot
-boundary, so decodes and the slot lines on the waterfall line up.
-
-To transmit from the web UI, add a callsign and a transmit device (and PTT):
-
-```sh
-rustyft8 server --source soundcard --device "USB Audio CODEC" \
-    --call N0YPR --grid DN70 --tx-device "USB Audio CODEC" --rigctld localhost --tx-level 0.3
-rustyft8 server --source file --file slot.wav --call N0YPR --tx-wav /tmp/tx   # no radio
-```
+run `rustyft8 server`, and open the printed address on a phone on the same network. The file is
+looped in real time from the next slot boundary, so decodes and the slot lines on the waterfall
+line up. For a radio on a sound card, set `[radio] source = "soundcard"` and `device`, and
+`[transmit] device` and `rigctld` (or leave rigctld empty for VOX).
 
 Ctrl-C halts any transmission and unkeys the radio before exiting (a second Ctrl-C forces it).
-
-Every option can live in a config file instead: `~/.rustyft8/server.toml`, or `--config PATH`.
-Keys are the option names (`tx-device = "USB Audio CODEC"`, `data-ptt = true`), and anything typed
-on the command line overrides the file.
-[`server.example.toml`](../rustyft8-cli/server.example.toml) lists them all:
-
-```sh
-mkdir -p ~/.rustyft8 && cp crates/rustyft8-cli/server.example.toml ~/.rustyft8/server.toml
-rustyft8 server                    # everything from the file
-rustyft8 server --tx-level 0.2     # the file, with one option changed
-```
 
 ## `tx` - transmitting (experimental)
 
@@ -263,13 +266,19 @@ directly: no USB cable, sound card, Hamlib or helper program between the radio a
 
 ```sh
 rustyft8 listen --source icom --host 192.168.1.50 --icom-user n0ypr --icom-password secret
-rustyft8 server --source icom --host 192.168.1.50 --icom-user n0ypr --icom-password secret --call N0YPR
+```
+
+```toml
+# ~/.rustyft8/server.toml, for `rustyft8 server`
+[radio]
+source = "icom"
+host = "192.168.1.50"
+user = "n0ypr"
+password = "secret"
 ```
 
 With `server`, the radio is also the transmitter (its audio link), the PTT and the dial (both by
-CI-V), unless `--tx-device`, `--tx-wav` or `--rigctld` say otherwise. Put the user name and
-password in `~/.rustyft8/server.toml` (`icom-user`, `icom-password`) rather than typing them, and
-keep that file private.
+CI-V), unless `[transmit]` names a sound card, WAV files or rigctld.
 
 On the radio, three things: network control on, a network user (the name and password given
 above), and the data-mode audio input set to the network so what we send is what goes out. Then
@@ -325,7 +334,7 @@ receiver, and the mono audio asked for should be the main one.
 The level the radio gets can be changed at any time (`set_tx_level` on the websocket), at once
 even while the Tone is going out, so the WSJT-X routine works from the phone: hold the tone,
 raise the level until the radio's ALC shows, back off. The level is remembered per band in
-`~/.rustyft8/drive.json`; `--tx-level` overrides it at startup.
+`~/.rustyft8/drive.json`, and set again when the band changes.
 
 With a radio that reports its meters (an Icom on the network), `auto_drive` does that routine
 itself: a tone from -30 dB, raised 2 dB at a time, waiting for the radio's buffered audio and
@@ -344,7 +353,7 @@ the station that sent it (`info` on each websocket decode):
 
 * **call and grid**: the grid from the message when it carries one (CQs, first calls), else the
   one last heard from that call (`grid_in_msg` says which);
-* **distance and bearing** from your `--grid` (between 4-character square centres, so good to
+* **distance and bearing** from your grid (between 4-character square centres, so good to
   roughly +-50-100 km);
 * **country, continent, CQ and ITU zones** from `cty.dat`, handling portable calls
   (`W1AW/KH6`) and WSJT-X's KG4 rule (only KG4 + two letters is Guantanamo);
@@ -358,7 +367,7 @@ the station that sent it (`info` on each websocket decode):
 `cty.dat` is the Amateur Radio Country Files' table (country-files.com, by AD1C, MIT licence;
 `data/cty.dat.LICENSE`). A copy is built in, so this works offline; `rustyft8 update-cty`
 saves a newer one to `~/.rustyft8/cty.dat`, and the server uses whichever is newer (or
-`server --cty PATH`). The grid-to-region table `data/grid_regions.tsv` is generated by
+`[station] cty`). The grid-to-region table `data/grid_regions.tsv` is generated by
 `tools/gen_grid_regions.py` from Natural Earth's public-domain boundaries.
 
 
@@ -366,13 +375,13 @@ saves a newer one to `~/.rustyft8/cty.dat`, and the server uses whichever is new
 
 * **Who heard us** (on by default once a callsign is set): every five minutes - PSKReporter's
   requested limit - the server asks `retrieve.pskreporter.info` which stations reported hearing
-  your callsign in the last `--psk-minutes` (default 10), and sends the result to the UI as
-  `heardby`, each with grid, SNR, RF frequency, mode and map position. `--no-psk` turns it off.
+  your callsign in the last `[pskreporter] minutes` (default 10), and sends the result to the UI as
+  `heardby`, each with grid, SNR, RF frequency, mode and map position. `query = false` turns it off.
   HTTPS trusts the operating system's certificates, so networks that intercept HTTPS still work.
-* **Reporting who we hear** (off; `--psk-send` turns it on): the stations we decode are sent to
+* **Reporting who we hear** (off; `[pskreporter] send = true` turns it on): the stations we decode are sent to
   `report.pskreporter.info:4739` as WSJT-X sends them - IPFIX over UDP, batched every two
   minutes, each callsign at most every five minutes - at their RF frequency, so only when the
-  dial is known (e.g. `--rigctld`) and a callsign and grid are set. The packet format is a byte-
+  dial is known (rig control) and a callsign and grid are set. The packet format is a byte-
   for-byte port of WSJT-X's `PSKReporterIPFIX.cpp`.
 
 ## `qso` - QSO automation

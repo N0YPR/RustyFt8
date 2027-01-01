@@ -22,7 +22,7 @@ openwebrx = []
 # dependencies.
 icom = []
 # The web interface: an HTTP server with a websocket, for a browser UI (experimental).
-web = ["dep:axum", "dep:tokio", "dep:serde", "dep:serde_json"]
+web = ["dep:axum", "dep:tokio", "dep:serde", "dep:serde_json", "dep:toml_edit"]
 # PSKReporter: who heard us (HTTPS query), and uploading our decodes (off by default at run time).
 pskreporter = ["dep:ureq", "dep:rustls"]
 
@@ -36,6 +36,7 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 ureq = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
+toml_edit = { workspace = true, optional = true }
 
 [dev-dependencies]
 tungstenite.workspace = true

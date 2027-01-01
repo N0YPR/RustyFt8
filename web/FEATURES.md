@@ -306,7 +306,7 @@ legend's buttons switch the same checkboxes. Everything is remembered per device
 this session's QSOs" is just QSO ticked and everything else unticked.
 
 **Fading.** A new station glows. It stays at full brightness for a minute, then fades, and it
-disappears once it's older than the PSKReporter window (`--psk-minutes`, default 10). This
+disappears once it's older than the PSKReporter window (`[pskreporter] minutes`, default 10). This
 applies to decodes and PSKReporter spots alike.
 
 - [the top pane switches between waterfall and globe](tests/globe.spec.js#L18)

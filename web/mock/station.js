@@ -26,7 +26,7 @@ export class FakeStation {
    * @param {string} [opts.grid]
    * @param {number|null} [opts.dial] dial frequency, Hz
    * @param {boolean} [opts.rigControl]
-   * @param {boolean} [opts.transmitter] a transmitter is attached (--tx-device)
+   * @param {boolean} [opts.transmitter] a transmitter is attached ([transmit] settings)
    * @param {string[]} [opts.meters] meters the radio reports ("s", "power", "swr", "alc",
    *   "comp", "voltage", "current"); none by default, as with any radio but an Icom
    * @param {number} [opts.txLevel] transmit level, fraction of full scale

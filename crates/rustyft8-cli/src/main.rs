@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 John Rudolf Lewis (N0YPR)
 // SPDX-License-Identifier: GPL-3.0-or-later
-mod config;
 
 use clap::{Parser, Subcommand};
 use rustyft8::{Decoder, Params};
@@ -224,65 +223,16 @@ enum Cmd {
     },
     /// Run the station and serve the web UI that drives it.
     ///
-    /// Decodes from a source and serves the waterfall, decodes, QSOs, transmitting, rig control
-    /// and PSKReporter to a browser. Open the printed address on a phone or tablet on the same
-    /// network.
+    /// Decodes from the radio or receiver and serves the waterfall, decodes, QSOs,
+    /// transmitting, rig control and PSKReporter to a browser. Open the printed address on a
+    /// phone or tablet on the same network.
     ///
-    /// Examples:
-    ///   rustyft8 server --source soundcard --device "USB Audio CODEC" --tx-device "USB Audio CODEC" --rigctld localhost --data-ptt
-    ///   rustyft8 server --source openwebrx --host some-receiver.example.org --freq 7074   # receive only
-    ///   rustyft8 server --source file --file slot.wav --call N0YPR --tx-wav /tmp/tx      # no radio
-    ///
-    /// Every option can also go in a config file, ~/.rustyft8/server.toml (or --config), as
-    /// `tx-device = "USB Audio CODEC"`, `data-ptt = true` and so on; the command line overrides it.
-    #[command(args_override_self = true)]
+    /// Everything is set in the settings file, ~/.rustyft8/server.toml, which is written with
+    /// the defaults (and comments on each setting) the first time the server runs.
     Server {
-        /// Read options from this TOML file instead of ~/.rustyft8/server.toml
+        /// The settings file to use instead of ~/.rustyft8/server.toml
         #[arg(long)]
         config: Option<String>,
-        #[command(flatten)]
-        rx: RxArgs,
-        /// Address to serve the web UI on (0.0.0.0 for every network interface)
-        #[arg(long, default_value = "0.0.0.0:8080")]
-        web: String,
-        /// Your callsign (else the one last set in the web UI)
-        #[arg(long)]
-        call: Option<String>,
-        /// Your 4-character grid: distances and bearings to other stations, and transmitting
-        #[arg(long, default_value = "")]
-        grid: String,
-        /// cty.dat for countries (default: the newer of the built-in copy and ~/.rustyft8/cty.dat)
-        #[arg(long)]
-        cty: Option<String>,
-        /// Transmit audio out of this sound-card output ("default" for the system default)
-        #[arg(long)]
-        tx_device: Option<String>,
-        /// Write transmissions to WAV files in this directory instead (testing without a radio)
-        #[arg(long)]
-        tx_wav: Option<String>,
-        /// Key the radio through Hamlib's rigctld at HOST[:PORT]; without it the radio must key on VOX
-        #[arg(long)]
-        rigctld: Option<String>,
-        /// With --rigctld: use data PTT (T 3)
-        #[arg(long)]
-        data_ptt: bool,
-        /// Transmit level, fraction of full scale; set it so the radio's ALC stays at zero.
-        /// Default: the level last set for the band (in the web UI), else 0.5
-        #[arg(long)]
-        tx_level: Option<f32>,
-        /// Start with Hold TX frequency on: answering a station leaves TX where it is
-        #[arg(long)]
-        hold_tx: bool,
-        /// Do not ask PSKReporter who heard us (it is asked every 5 minutes once a callsign is set)
-        #[arg(long)]
-        no_psk: bool,
-        /// How far back to ask PSKReporter for reports of us, minutes (max 1440)
-        #[arg(long, default_value_t = 10)]
-        psk_minutes: u32,
-        /// Also send the stations we decode to PSKReporter (off by default; needs a callsign,
-        /// a grid and a known dial frequency, e.g. from --rigctld)
-        #[arg(long)]
-        psk_send: bool,
     },
     /// Print the 79 channel tones of a message.
     Tones { message: String },
@@ -347,12 +297,7 @@ fn slot_parity(path: &str) -> usize {
 }
 
 fn main() {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let args = config::with_config::<Cli>(std::env::args_os().collect(), home.as_deref()).unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(2)
-    });
-    let cli = Cli::parse_from(args);
+    let cli = Cli::parse();
     match cli.cmd {
         Cmd::Encode { message, output, freq, dt, amp } => {
             let mut ctx = Context::new();
@@ -525,15 +470,7 @@ fn main() {
         Cmd::Rig { rigctld, freq, mode } => rig(&rigctld, freq, mode.as_deref()),
         Cmd::UpdateCty => update_cty(),
         Cmd::Listen { rx } => listen(&rx, ListenOpts::default()),
-        Cmd::Server {
-            config: _, rx, web, call, grid, cty, tx_device, tx_wav, rigctld, data_ptt, tx_level, hold_tx,
-            no_psk, psk_minutes, psk_send,
-        } => {
-            let my_grid = grid.clone();
-            let tx = TxOpts { call, grid, device: tx_device, wav: tx_wav, rigctld, data_ptt, level: tx_level, hold_tx };
-            let psk = PskOpts { query: !no_psk, minutes: psk_minutes, send: psk_send };
-            listen(&rx, ListenOpts { web: Some(web), tx, grid: my_grid, cty, psk });
-        }
+        Cmd::Server { config } => server(config),
         Cmd::Tones { message } => {
             let mut ctx = Context::new();
             let p = pack77(&message.to_uppercase(), &mut ctx);
@@ -584,6 +521,56 @@ fn main() {
     }
 }
 
+/// `rustyft8 server`: read the settings file (writing it with the defaults the first time) and
+/// run the station from it.
+fn server(config: Option<String>) {
+    use rustyft8_server::settings::SettingsFile;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let dir = home.as_ref().map(|h| h.join(".rustyft8"));
+    let Some(path) = config.map(std::path::PathBuf::from).or_else(|| dir.as_ref().map(|d| d.join("server.toml"))) else {
+        eprintln!("no home directory: give the settings file with --config");
+        std::process::exit(2);
+    };
+    let legacy = dir.as_ref().map(|d| d.join("station.json"));
+    let (file, notes) = SettingsFile::open(&path, legacy.as_deref()).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
+    for n in notes {
+        eprintln!("{n}");
+    }
+    eprintln!("settings: {}", path.display());
+    let s = file.settings().clone();
+    let opt = |v: &str| (!v.is_empty()).then(|| v.to_string());
+    let rx = RxArgs {
+        source: s.radio.source.name().into(),
+        file: opt(&s.radio.file),
+        host: s.radio.host.clone(),
+        port: Some(s.radio.port_or_default()),
+        icom_user: s.radio.user.clone(),
+        icom_password: s.radio.password.clone(),
+        freq: s.radio.freq,
+        device: opt(&s.radio.device),
+        channel: format!("{:?}", s.radio.channel).to_lowercase(),
+        ft4: s.decode.ft4,
+        depth: s.decode.depth,
+        clock: format!("{:?}", s.clock.mode).to_lowercase(),
+        seconds: 0,
+    };
+    let tx = TxOpts {
+        call: s.station.call.clone(),
+        grid: s.station.grid.clone(),
+        device: opt(&s.transmit.device),
+        wav: opt(&s.transmit.wav),
+        rigctld: opt(&s.transmit.rigctld),
+        data_ptt: s.transmit.data_ptt,
+        hold_tx: s.transmit.hold_tx,
+    };
+    let psk = PskOpts { query: s.pskreporter.query, minutes: s.pskreporter.minutes, send: s.pskreporter.send };
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(file));
+    listen(&rx, ListenOpts { web: Some(s.web.listen.clone()), tx, grid: s.station.grid.clone(), cty: opt(&s.station.cty), psk, settings: Some(settings) });
+}
+
 /// What `server` adds to `listen`: the web UI, the station and PSKReporter. The default is
 /// none of it, for `listen`.
 #[derive(Default)]
@@ -593,6 +580,8 @@ struct ListenOpts {
     grid: String,
     cty: Option<String>,
     psk: PskOpts,
+    /// The settings file, which keeps the callsign and grid set from the web UI.
+    settings: Option<std::sync::Arc<std::sync::Mutex<rustyft8_server::settings::SettingsFile>>>,
 }
 
 /// `server`'s PSKReporter options.
@@ -625,17 +614,15 @@ fn make_enricher(grid: &str, cty: Option<&str>) -> rustyft8_server::enrich::Enri
     Enricher::new((!grid.is_empty()).then_some(grid), Some(cty))
 }
 
-/// `server`'s station options: identity (from the command line, else saved by the UI) and the
-/// transmitter, if any.
+/// `server`'s station settings: identity and the transmitter, if any.
 #[derive(Default)]
 struct TxOpts {
-    call: Option<String>,
+    call: String,
     grid: String,
     device: Option<String>,
     wav: Option<String>,
     rigctld: Option<String>,
     data_ptt: bool,
-    level: Option<f32>,
     hold_tx: bool,
 }
 
@@ -662,7 +649,7 @@ fn stopping() -> bool {
 /// The station the web UI drives: always present with `--web`, so the UI can set a callsign and
 /// grid; transmitting also needs a transmitter (`--tx-device` or `--tx-wav`).
 ///
-/// Identity: `--call`/`--grid` when given, else what the UI last saved (~/.rustyft8/station.json).
+/// Identity: from the settings, and kept there when the web UI changes it (`settings`).
 /// `fixed_dial` is the frequency a network receiver was tuned to (Hz), reported read-only
 /// when there is no rig control.
 ///
@@ -678,11 +665,12 @@ fn start_station(
     fixed_dial: Option<f64>,
     clock: &rustyft8::clock::SharedOffset,
     icom: Option<&rustyft8_server::icom::Icom>,
+    settings: Option<std::sync::Arc<std::sync::Mutex<rustyft8_server::settings::SettingsFile>>>,
 ) -> rustyft8_server::station::Station {
     use rustyft8_server::audio::{soundcard::SoundCardSink, AudioSink, WavSink};
     use rustyft8_server::qso::QsoConfig;
     use rustyft8_server::rig::PttMode;
-    use rustyft8_server::station::{load_identity, Station};
+    use rustyft8_server::station::Station;
     use rustyft8_server::tx::{Ptt, TxConfig, TxRunner, TxScheduler, Vox};
 
     let die = |m: String| -> ! {
@@ -703,28 +691,24 @@ fn start_station(
         (None, None, Some(r)) => r.tx_latency().as_secs_f64(),
         _ => 0.0,
     };
-    if t.level.is_some_and(|l| !(0.0..=1.0).contains(&l)) {
-        die("--tx-level must be between 0 and 1".into());
-    }
-    if t.data_ptt && t.rigctld.is_none() {
-        die("--data-ptt needs --rigctld".into());
-    }
-
-    let saved_file = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".rustyft8").join("station.json"));
-    let saved = saved_file.as_deref().and_then(load_identity);
-    let call = t.call.clone().or_else(|| saved.as_ref().map(|s| s.0.clone())).unwrap_or_default();
-    let grid = if t.grid.is_empty() { saved.map(|s| s.1).unwrap_or_default() } else { t.grid.clone() };
-    let cfg = QsoConfig { my_call: call, my_grid: grid, hold_tx_freq: t.hold_tx, ..QsoConfig::default() };
+    let cfg = QsoConfig { my_call: t.call.clone(), my_grid: t.grid.clone(), hold_tx_freq: t.hold_tx, ..QsoConfig::default() };
     let w = server.clone();
     let station = Station::new(cfg, move |ev| w.station_event(&ev), clock.clock()).unwrap_or_else(|e| die(e));
-    if let Some(f) = &saved_file {
-        station.save_identity_to(f);
+    if let Some(file) = settings {
+        station.on_identity(move |call, grid| {
+            let mut f = file.lock().unwrap();
+            f.update_with(|s| {
+                s.station.call = call.into();
+                s.station.grid = grid.into();
+            })
+            .map_err(|e| rustyft8_server::settings::describe(&e))
+        });
     }
     eprintln!(
         "station: {} {}{}",
         if station.my_call().is_empty() { "(no callsign yet: set one in the web UI)".to_string() } else { station.my_call() },
         station.my_grid(),
-        if sink.is_none() { "; no transmitter (--tx-device, --tx-wav or --source icom to transmit)" } else { "" }
+        if sink.is_none() { "; no transmitter ([transmit] device or wav, or [radio] source = \"icom\")" } else { "" }
     );
     // Rig control (dial, the radio's tuner): its own rigctld connection, so PTT keeps the
     // other; the dial is polled so the radio's knob shows up. Without it, a network
@@ -739,11 +723,9 @@ fn start_station(
         }
     }
     // The drive level per band, remembered from the web UI (after the dial is known, so the
-    // band is); --tx-level overrides it for now.
+    // band is).
     if let Some(home) = std::env::var_os("HOME") {
-        station.use_drive_file(std::path::PathBuf::from(home).join(".rustyft8").join("drive.json"), t.level);
-    } else if let Some(l) = t.level {
-        let _ = station.set_tx_level(l);
+        station.use_drive_file(std::path::PathBuf::from(home).join(".rustyft8").join("drive.json"), None);
     }
     // Auto drive waits, after each change of level, for the radio's buffered audio to go out
     // and its meters to follow.
@@ -986,7 +968,7 @@ fn listen(rx: &RxArgs, opts: ListenOpts) {
         }
         Some(w) => {
             let fixed_dial = matches!(source, "openwebrx" | "kiwisdr").then_some(freq * 1000.0);
-            Some(start_station(opts.tx, &w.server, fixed_dial, &utc, icom.as_ref()))
+            Some(start_station(opts.tx, &w.server, fixed_dial, &utc, icom.as_ref(), opts.settings.clone()))
         }
     };
     // PSKReporter: who heard us (every 5 minutes, once a callsign is set), and - only when

@@ -56,7 +56,7 @@ const status = computed(() => {
 const why = computed(() => {
   if (!st.value || can.value) return "";
   if (!qso.value?.my_call) return "Set your callsign to transmit.";
-  return "No transmitter: start the server with --tx-device (or --tx-wav).";
+  return "No transmitter: set one in the server's [transmit] settings.";
 });
 
 function sendFree() {
