@@ -444,6 +444,16 @@ fn the_websocket_drives_the_station() {
     let s = read();
     assert_eq!((s["type"].as_str(), s["can_transmit"].as_bool()), (Some("state"), Some(false)));
     assert_eq!(s["qso"]["my_call"], "N0YPR");
+    // Every field of the station's state reaches the client (none left out by hand), the
+    // drive ones included.
+    let mut want: Vec<String> = serde_json::to_value(st.state()).unwrap().as_object().unwrap().keys().cloned().collect();
+    want.push("type".into());
+    want.sort();
+    let mut got: Vec<String> = s.as_object().unwrap().keys().cloned().collect();
+    got.sort();
+    assert_eq!(got, want);
+    assert_eq!((s["tx_level"].as_f64(), s["can_auto_drive"].as_bool()), (Some(0.5), Some(false)));
+    assert_eq!((s["meters"].as_array().map(Vec::len), s["auto_drive"]["running"].as_bool()), (Some(0), Some(false)));
     drop(read);
 
     let send = |ws: &mut tungstenite::WebSocket<_>, j: &str| ws.send(Message::text(j)).unwrap();
@@ -491,6 +501,11 @@ fn the_websocket_drives_the_station() {
     send(&mut ws, r#"{"type":"set_hold_tx","on":true}"#);
     let r = next(&mut ws);
     assert_eq!((r["type"].as_str(), r["hold_tx"].as_bool()), (Some("state"), Some(true)));
+
+    // The drive level set from the UI comes back in the state.
+    send(&mut ws, r#"{"type":"set_tx_level","level":0.25}"#);
+    let r = next(&mut ws);
+    assert_eq!((r["type"].as_str(), r["tx_level"].as_f64()), (Some("state"), Some(0.25)));
 
     // No transmitter or rig control attached to this station: tone and atu_tune are refused.
     send(&mut ws, r#"{"type":"tone","on":true}"#);
