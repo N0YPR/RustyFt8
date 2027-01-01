@@ -30,7 +30,7 @@ use crate::drive::{self, DriveLevels, Limit, Point, Step, Sweep, SweepConfig};
 use crate::rig::{MeterKind, MeterReading, RigControl};
 use crate::tx::{ft8_waveform, TxEvent, TxRequest, TxRunner, TxSource};
 use rustyft8::{Decoder, Params};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -81,6 +81,9 @@ pub struct QsoState {
     /// A raw message is queued, and the engine is not transmitting.
     pub raw: Option<String>,
 }
+
+/// Keeps a new callsign and grid: [`Station::on_identity`].
+type IdentityHook = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 
 /// Everything about the station a UI shows, in one piece.
 #[derive(Clone, Debug, PartialEq)]
@@ -166,8 +169,9 @@ struct Inner {
     dial: Option<u64>,
     /// Rig control, if any. Its own lock: rig I/O never holds up the station.
     rig: Option<Arc<Mutex<Box<dyn RigControl>>>>,
-    /// Where [`set_identity`](Station::set_identity) saves the callsign and grid, if anywhere.
-    identity_file: Option<PathBuf>,
+    /// Told of each new callsign and grid from [`set_identity`](Station::set_identity), to
+    /// keep them (in the settings file).
+    identity_hook: Option<IdentityHook>,
     /// The transmit level now, and the level remembered for each band.
     tx_level: f32,
     drive: DriveLevels,
@@ -216,7 +220,7 @@ impl Station {
                 runner: None,
                 dial: None,
                 rig: None,
-                identity_file: None,
+                identity_hook: None,
                 tx_level: 0.5,
                 drive: DriveLevels::default(),
                 drive_file: None,
@@ -378,18 +382,20 @@ impl Station {
         self.inner.lock().unwrap().engine.config().my_grid.clone()
     }
 
-    /// Save the callsign and grid to `path` whenever [`set_identity`](Self::set_identity)
-    /// changes them (read back with [`load_identity`]).
-    pub fn save_identity_to(&self, path: impl Into<PathBuf>) {
-        self.inner.lock().unwrap().identity_file = Some(path.into());
+    /// Call `keep(call, grid)` whenever [`set_identity`](Self::set_identity) changes them, to
+    /// keep them for next time (the server saves them in its settings file). An error it
+    /// returns is reported to whoever set them; the new identity is in use either way.
+    pub fn on_identity(&self, keep: impl Fn(&str, &str) -> Result<(), String> + Send + Sync + 'static) {
+        self.inner.lock().unwrap().identity_hook = Some(Arc::new(keep));
     }
 
     /// Set own callsign and grid (grid may be empty), as entered in a UI. Takes effect at once
-    /// for the QSO engine, the decoder's a-priori decoding and distances; saved if a path was
-    /// given. Refused mid-QSO: while transmitting, with Enable TX on, or with a partner.
+    /// for the QSO engine, the decoder's a-priori decoding and distances, and is kept through
+    /// [`on_identity`](Self::on_identity). Refused mid-QSO: while transmitting, with Enable TX
+    /// on, or with a partner.
     pub fn set_identity(&self, call: &str, grid: &str) -> Result<(), String> {
         let (call, grid) = check_identity(call, grid)?;
-        let file = {
+        let keep = {
             let i = self.inner.lock().unwrap();
             if i.current.is_some() || i.atu_tuning {
                 return Err("transmitting: halt first, then change the callsign".into());
@@ -400,11 +406,11 @@ impl Station {
             if !i.engine.dx_call().is_empty() {
                 return Err(format!("in a QSO with {}: finish or abort it first", i.engine.dx_call()));
             }
-            i.identity_file.clone()
+            i.identity_hook.clone()
         };
         self.with(|i| i.engine.set_identity(&call, &grid));
-        if let Some(path) = file {
-            save_identity(&path, &call, &grid).map_err(|e| format!("set, but not saved to {}: {e}", path.display()))?;
+        if let Some(keep) = keep {
+            keep(&call, &grid).map_err(|e| format!("set, but not saved: {e}"))?;
         }
         Ok(())
     }
@@ -953,7 +959,7 @@ fn qso_state(i: &Inner) -> QsoState {
 
 /// Validate and normalise a callsign and grid: both upper-cased; either may be empty; a grid is
 /// 4 or 6 characters.
-fn check_identity(call: &str, grid: &str) -> Result<(String, String), String> {
+pub fn check_identity(call: &str, grid: &str) -> Result<(String, String), String> {
     let call = call.trim().to_uppercase();
     let grid = grid.trim().to_uppercase();
     if !call.is_empty() && !crate::qso::looks_like_call(&call) {
@@ -967,24 +973,4 @@ fn check_identity(call: &str, grid: &str) -> Result<(String, String), String> {
         return Err(format!("{grid:?} is not a grid square (4 or 6 characters, e.g. DN70 or DN70LQ)"));
     }
     Ok((call, grid))
-}
-
-/// Read a callsign and grid saved by [`Station::set_identity`]: `(call, grid)`.
-pub fn load_identity(path: &Path) -> Option<(String, String)> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let field = |k: &str| {
-        let key = format!("\"{k}\"");
-        let rest = &text[text.find(&key)? + key.len()..];
-        let rest = &rest[rest.find('"')? + 1..];
-        Some(rest[..rest.find('"')?].to_string())
-    };
-    let (call, grid) = (field("call")?, field("grid").unwrap_or_default());
-    check_identity(&call, &grid).ok()
-}
-
-fn save_identity(path: &Path, call: &str, grid: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(path, format!("{{\"call\": \"{call}\", \"grid\": \"{grid}\"}}\n"))
 }

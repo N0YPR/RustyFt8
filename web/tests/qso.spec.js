@@ -151,7 +151,7 @@ test.describe("without a transmitter", () => {
   test.use({ stationOpts: { transmitter: false } });
 
   test("says how to attach one", async ({ page, station }) => {
-    await expect(qso(page).locator(".why")).toHaveText("No transmitter: start the server with --tx-device (or --tx-wav).");
+    await expect(qso(page).locator(".why")).toHaveText("No transmitter: set one in the server's [transmit] settings.");
     await expect(btn(page, "Call CQ")).toBeDisabled();
   });
 });

@@ -15,8 +15,8 @@ only network is the hotspot the radio end provides.
 ## Developing
 
 ```sh
-# terminal 1: a server with live decodes (any --source works)
-cargo run --release -p rustyft8-cli -- server --source openwebrx --host <receiver> --freq 7074 --web 127.0.0.1:8080
+# terminal 1: a server with live decodes, from a settings file with [web] listen = "127.0.0.1:8080"
+cargo run --release -p rustyft8-cli -- server --config dev.toml
 
 # terminal 2: the UI with instant reload; /ws is passed through to the server above
 cd web

@@ -114,11 +114,12 @@ Protocol details, the Rust API for each source, and the current verification sta
 
 ### In a browser
 
-`rustyft8 server` takes the same source options as `listen`, runs the whole station, and serves
-it on port 8080. Open the printed address on a phone on the same network:
+`rustyft8 server` runs the whole station and serves it on port 8080. It is set up in its
+settings file, `~/.rustyft8/server.toml`, which the first run writes with the defaults and a
+comment on each setting. Open the printed address on a phone on the same network:
 
 ```sh
-rustyft8 server --source openwebrx --host some-receiver.example.org --freq 7074
+rustyft8 server
 ```
 
 On a tablet it shows everything on one screen: a spectrum and waterfall across the top, then

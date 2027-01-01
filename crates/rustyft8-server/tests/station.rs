@@ -110,14 +110,18 @@ fn an_invalid_identity_is_refused_and_no_callsign_means_no_transmitting() {
 fn the_identity_can_be_set_and_is_saved_but_not_mid_qso() {
     let rec = Rec::default();
     let st = station(&rec);
-    let file = std::env::temp_dir().join(format!("rustyft8-station-{}.json", std::process::id()));
-    st.save_identity_to(&file);
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let k = kept.clone();
+    st.on_identity(move |c, g| {
+        k.lock().unwrap().push((c.into(), g.into()));
+        Ok(())
+    });
 
     st.set_identity("k1abc", "fn42ab").unwrap();
     let q = st.qso_state();
     assert_eq!((q.my_call.as_str(), q.my_grid.as_str()), ("K1ABC", "FN42AB"), "upper-cased, in the state");
     assert_eq!(q.messages[5], "CQ K1ABC FN42", "the messages use the new identity");
-    assert_eq!(rustyft8_server::station::load_identity(&file), Some(("K1ABC".into(), "FN42AB".into())), "saved");
+    assert_eq!(kept.lock().unwrap().as_slice(), [("K1ABC".to_string(), "FN42AB".to_string())], "kept, normalised");
     let (mut decoder, mut params) = (rustyft8::Decoder::new(), rustyft8::Params::default());
     st.apply_to_decoder(&mut decoder, &mut params); // a-priori decoding uses the new call
 
@@ -132,7 +136,11 @@ fn the_identity_can_be_set_and_is_saved_but_not_mid_qso() {
     assert!(st.set_identity("N0YPR", "DN70").unwrap_err().contains("W9XYZ"), "still has a partner");
     st.abort();
     st.set_identity("N0YPR", "DN70").unwrap();
-    let _ = std::fs::remove_file(&file);
+    assert_eq!(kept.lock().unwrap().len(), 2, "refused changes are not kept");
+    // A failure to keep it is reported, though the new identity is in use.
+    st.on_identity(|_, _| Err("disk full".into()));
+    assert!(st.set_identity("W1AW", "").unwrap_err().contains("disk full"));
+    assert_eq!(st.my_call(), "W1AW");
 }
 
 #[test]
