@@ -187,11 +187,16 @@ impl Default for PskSettings {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct WebSettings {
     pub listen: String,
+    /// The password's hash ([`crate::auth::hash_password`]), never the password; empty until
+    /// one is chosen.
+    pub password: String,
+    /// The secret session cookies are signed with; made when the password is set.
+    pub session_secret: String,
 }
 
 impl Default for WebSettings {
     fn default() -> Self {
-        WebSettings { listen: "0.0.0.0:8080".into() }
+        WebSettings { listen: "0.0.0.0:8080".into(), password: String::new(), session_secret: String::new() }
     }
 }
 
@@ -258,6 +263,9 @@ impl Settings {
         }
         if !(1..=1440).contains(&self.pskreporter.minutes) {
             err("pskreporter", "minutes", "1 to 1440".into());
+        }
+        if !self.web.password.is_empty() && !crate::auth::is_password_hash(&self.web.password) {
+            err("web", "password", "this is the password's hash, not the password: set it with `rustyft8 password`".into());
         }
         if self.web.listen.parse::<std::net::SocketAddr>().is_err() {
             err("web", "listen", format!("{:?} is not an address and port, e.g. 0.0.0.0:8080", self.web.listen));

@@ -12,7 +12,7 @@ export default defineConfig({
   plugins: [vue()],
   server: {
     host: true, // reachable from a phone on the LAN while developing
-    proxy: { "/ws": { target: `ws://${server}`, ws: true } },
+    proxy: { "/ws": { target: `ws://${server}`, ws: true }, "/auth": { target: `http://${server}` } },
   },
   build: {
     outDir: "dist",

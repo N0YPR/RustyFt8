@@ -6,8 +6,29 @@
 //! small Tokio runtime, so the rest of the server can stay plain threads), serving:
 //!
 //! * `GET /ws` - the websocket.
+//! * `/auth` - logging in (below).
 //! * everything else - the browser UI from `web/` at the repository root, built by Vite and
 //!   embedded in the binary by `build.rs`. If it was not built, `/` explains how.
+//!
+//! # Logging in
+//!
+//! With [`WebServer::set_access`] (as `rustyft8 server` does), the websocket needs a session: a
+//! `rustyft8_session` cookie, which the UI gets by giving the station's password (see
+//! [`crate::auth`]). Without it, `/ws` answers 401. Bodies and answers are JSON; an answer that
+//! refuses has `{"error":"..."}`.
+//!
+//! * `GET /auth`: `{"state":"ok"}` (this browser has a session), `"login"` (it needs one),
+//!   `"setup"` (no password has been chosen yet), or `"open"` (no login on this server).
+//! * `POST /auth/setup` `{"password":"..."}`: choose the password, only while there is none
+//!   (the first browser to reach a new server chooses it); logs this browser in.
+//! * `POST /auth/login` `{"password":"..."}`: answers 200 with the cookie, 401 for a wrong
+//!   password, 429 after too many wrong ones from one address (with how long to wait).
+//! * `POST /auth/logout`: clears the cookie.
+//! * `POST /auth/password` `{"current":"...","password":"..."}`: change the password, from a
+//!   logged-in browser. Every other session ends; this browser gets a new one.
+//!
+//! The cookie is `HttpOnly` and `SameSite=Strict`, and `/ws` also refuses a browser page from
+//! another site (its `Origin` is not this server), so another page cannot use a session.
 //!
 //! # The websocket protocol
 //!
@@ -133,6 +154,7 @@
 //! them to every client that connects, and replays them again to a client that fell behind.
 //! A client should therefore ignore a decode it already has (same slot, frequency and text).
 
+use crate::auth::{self, Throttle};
 use crate::qso::Rx;
 use crate::station::{RawTx, SlotChoice, Station, StationEvent, StationState};
 #[cfg(doc)]
@@ -142,11 +164,11 @@ use axum::{
     body::Bytes,
     extract::{
         ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
-        State,
+        ConnectInfo, State,
     },
-    http::{header, StatusCode, Uri},
+    http::{header, HeaderMap, StatusCode, Uri},
     response::{Html, IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Router,
 };
 use serde::{Deserialize, Serialize};
@@ -281,6 +303,27 @@ struct Shared {
     state: Mutex<Catchup>,
     /// The station the transmit commands go to, once attached.
     station: Mutex<Option<Station>>,
+    /// Who may connect; none: anyone.
+    access: Mutex<Option<Access>>,
+    throttle: Mutex<Throttle>,
+}
+
+/// The station's password and session secret as kept (in the settings file), and how to keep
+/// new ones: [`WebServer::set_access`].
+pub struct Access {
+    /// The password's hash ([`auth::hash_password`]); empty while none has been chosen.
+    pub hash: String,
+    /// The secret session tokens are signed with ([`auth::new_secret`]).
+    pub secret: String,
+    /// Keep a new `(hash, secret)`; an error refuses the change.
+    pub keep: KeepPassword,
+}
+
+/// Keeps a new password hash and session secret: [`Access::keep`].
+pub type KeepPassword = Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 struct Catchup {
@@ -313,6 +356,14 @@ impl Catchup {
 }
 
 impl Shared {
+    /// Whether the request carries a valid session (always, with no access control).
+    fn session_ok(&self, headers: &HeaderMap) -> bool {
+        let access = self.access.lock().unwrap();
+        let Some(a) = access.as_ref() else { return true };
+        let token = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).find_map(auth::token_from_cookies);
+        !a.hash.is_empty() && token.is_some_and(|t| auth::check_token(&a.secret, t, unix_now()))
+    }
+
     fn station(&self) -> Option<Station> {
         self.station.lock().unwrap().clone()
     }
@@ -428,12 +479,24 @@ impl WebServer {
         let addr = listener.local_addr()?;
         let (tx, _) = broadcast::channel(QUEUE_LEN);
         let state = Catchup { history: VecDeque::new(), freqs: Freqs::default(), station: None, heardby: None, logged: VecDeque::new() };
-        let shared = Arc::new(Shared { tx, state: Mutex::new(state), station: Mutex::new(None) });
+        let shared = Arc::new(Shared {
+            tx,
+            state: Mutex::new(state),
+            station: Mutex::new(None),
+            access: Mutex::new(None),
+            throttle: Mutex::new(Throttle::default()),
+        });
 
         let app = Router::new()
             .route("/ws", get(upgrade))
+            .route("/auth", get(auth_state))
+            .route("/auth/setup", post(auth_setup))
+            .route("/auth/login", post(auth_login))
+            .route("/auth/logout", post(auth_logout))
+            .route("/auth/password", post(auth_password))
             .fallback(get(asset))
-            .with_state(shared.clone());
+            .with_state(shared.clone())
+            .into_make_service_with_connect_info::<SocketAddr>();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("rustyft8-web")
@@ -496,6 +559,12 @@ impl WebServer {
     /// Set either or both frequencies from the server side and tell every client.
     pub fn set_freqs(&self, rx: Option<u32>, tx: Option<u32>) -> Freqs {
         self.shared.set_freqs(rx.map(f64::from), tx.map(f64::from))
+    }
+
+    /// Require a session for the websocket: the station's password, as kept in `access`
+    /// (see [Logging in](self#logging-in)).
+    pub fn set_access(&self, access: Access) {
+        *self.shared.access.lock().unwrap() = Some(access);
     }
 
     /// Route the transmit commands to `station` and take its state. Create the station with
@@ -593,8 +662,154 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
-async fn upgrade(ws: WebSocketUpgrade, State(shared): State<Arc<Shared>>) -> impl IntoResponse {
+async fn upgrade(ws: WebSocketUpgrade, headers: HeaderMap, State(shared): State<Arc<Shared>>) -> Response {
+    // A page from another site must not use this browser's session.
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+        let from = origin.split_once("://").map_or(origin, |(_, rest)| rest);
+        if host.is_empty() || from != host {
+            return refuse(StatusCode::FORBIDDEN, "a page from another site cannot connect");
+        }
+    }
+    if !shared.session_ok(&headers) {
+        return refuse(StatusCode::UNAUTHORIZED, "log in first");
+    }
     ws.on_upgrade(move |socket| client(socket, shared))
+}
+
+fn answer(status: StatusCode, body: serde_json::Value) -> Response {
+    (status, [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], body.to_string()).into_response()
+}
+
+fn refuse(status: StatusCode, why: &str) -> Response {
+    answer(status, serde_json::json!({ "error": why }))
+}
+
+/// 200, logged in: the session cookie for `secret`.
+fn logged_in(secret: &str) -> Response {
+    let token = auth::make_token(secret, unix_now() + auth::SESSION_SECS);
+    let cookie = format!("{}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}", auth::COOKIE, auth::SESSION_SECS);
+    let mut r = answer(StatusCode::OK, serde_json::json!({ "state": "ok" }));
+    r.headers_mut().insert(header::SET_COOKIE, cookie.parse().expect("a valid header"));
+    r
+}
+
+#[derive(Deserialize)]
+struct PasswordBody {
+    password: String,
+    #[serde(default)]
+    current: String,
+}
+
+fn password_body(body: &Bytes) -> Result<PasswordBody, Response> {
+    serde_json::from_slice(body).map_err(|_| refuse(StatusCode::BAD_REQUEST, "expected {\"password\": \"...\"}"))
+}
+
+/// Hash or check a password off the async threads: Argon2 takes a noticeable moment, longer
+/// on a Pi.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(f).await.expect("password work does not panic")
+}
+
+async fn auth_state(headers: HeaderMap, State(shared): State<Arc<Shared>>) -> Response {
+    let state = match shared.access.lock().unwrap().as_ref() {
+        None => "open",
+        Some(a) if a.hash.is_empty() => "setup",
+        Some(_) => "",
+    };
+    let state = if state.is_empty() { if shared.session_ok(&headers) { "ok" } else { "login" } } else { state };
+    answer(StatusCode::OK, serde_json::json!({ "state": state }))
+}
+
+/// Keep a new password (hash) and a new session secret, if there is access control and `ok`
+/// agrees given the current hash; returns the new secret.
+fn replace_password(shared: &Shared, hash: String, ok: impl FnOnce(&str) -> Result<(), Response>) -> Result<String, Response> {
+    let mut access = shared.access.lock().unwrap();
+    let a = access.as_mut().ok_or_else(|| refuse(StatusCode::NOT_FOUND, "this server has no login"))?;
+    ok(&a.hash)?;
+    let secret = auth::new_secret();
+    (a.keep)(&hash, &secret).map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("not saved: {e}")))?;
+    a.hash = hash;
+    a.secret = secret.clone();
+    Ok(secret)
+}
+
+async fn auth_setup(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+    let b = match password_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    if let Err(e) = auth::check_new_password(&b.password) {
+        return refuse(StatusCode::BAD_REQUEST, &e);
+    }
+    let hash = match blocking(move || auth::hash_password(&b.password)).await {
+        Ok(h) => h,
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let done = replace_password(&shared, hash, |cur| {
+        if cur.is_empty() { Ok(()) } else { Err(refuse(StatusCode::CONFLICT, "a password has been chosen already: log in")) }
+    });
+    match done {
+        Ok(secret) => logged_in(&secret),
+        Err(r) => r,
+    }
+}
+
+async fn auth_login(ConnectInfo(peer): ConnectInfo<SocketAddr>, State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+    let b = match password_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let now = std::time::Instant::now();
+    if let Some(wait) = shared.throttle.lock().unwrap().wait(peer.ip(), now) {
+        let msg = format!("too many wrong passwords: try again in {} s", wait.as_secs().max(1));
+        return answer(StatusCode::TOO_MANY_REQUESTS, serde_json::json!({ "error": msg, "wait": wait.as_secs().max(1) }));
+    }
+    let (hash, secret) = match shared.access.lock().unwrap().as_ref() {
+        None => return refuse(StatusCode::NOT_FOUND, "this server has no login"),
+        Some(a) if a.hash.is_empty() => return refuse(StatusCode::CONFLICT, "no password has been chosen yet"),
+        Some(a) => (a.hash.clone(), a.secret.clone()),
+    };
+    if blocking(move || auth::verify_password(&b.password, &hash)).await {
+        shared.throttle.lock().unwrap().succeeded(peer.ip());
+        logged_in(&secret)
+    } else {
+        shared.throttle.lock().unwrap().failed(peer.ip(), now);
+        refuse(StatusCode::UNAUTHORIZED, "wrong password")
+    }
+}
+
+async fn auth_logout() -> Response {
+    let mut r = answer(StatusCode::OK, serde_json::json!({ "state": "login" }));
+    let cookie = format!("{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0", auth::COOKIE);
+    r.headers_mut().insert(header::SET_COOKIE, cookie.parse().expect("a valid header"));
+    r
+}
+
+async fn auth_password(headers: HeaderMap, State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+    if !shared.session_ok(&headers) {
+        return refuse(StatusCode::UNAUTHORIZED, "log in first");
+    }
+    let b = match password_body(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    if let Err(e) = auth::check_new_password(&b.password) {
+        return refuse(StatusCode::BAD_REQUEST, &e);
+    }
+    let cur = shared.access.lock().unwrap().as_ref().map(|a| a.hash.clone()).unwrap_or_default();
+    let current = b.current.clone();
+    if !blocking(move || auth::verify_password(&current, &cur)).await {
+        return refuse(StatusCode::FORBIDDEN, "the current password is wrong");
+    }
+    let hash = match blocking(move || auth::hash_password(&b.password)).await {
+        Ok(h) => h,
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    match replace_password(&shared, hash, |_| Ok(())) {
+        Ok(secret) => logged_in(&secret),
+        Err(r) => r,
+    }
 }
 
 /// Subscribe and take what a client needs to catch up (the state, then the decode history)

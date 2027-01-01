@@ -8,7 +8,7 @@
   The waterfall keeps drawing while it is switched away, so it is current when it comes back.
 -->
 <script setup>
-import { computed, ref } from "vue";
+import { computed, onUnmounted, ref } from "vue";
 import { createConnection } from "./lib/connection.js";
 import { createDecodeStore } from "./lib/decodes.js";
 import { createSettings } from "./lib/settings.js";
@@ -23,7 +23,12 @@ import GlobeSettings from "./components/GlobeSettings.vue";
 import IdentityDialog from "./components/IdentityDialog.vue";
 import Notices from "./components/Notices.vue";
 
+const props = defineProps({
+  /** Log this browser out; null when the server has no login. */
+  logout: { type: Function, default: null },
+});
 const conn = createConnection();
+onUnmounted(() => conn.close());
 const store = createDecodeStore(conn);
 const settings = createSettings();
 const showSettings = ref(false);
@@ -99,6 +104,9 @@ const pick = (d) => conn.setFreq("rx", d.freq);
     <template v-if="showSettings">
       <GlobeSettings v-if="settings.panel === 'globe'" :settings="settings" />
       <WaterfallSettings v-else :settings="settings" />
+      <div v-if="props.logout" class="account">
+        <button type="button" class="btn btn-sm btn-outline-secondary" @click="props.logout()">Log out</button>
+      </div>
     </template>
 
     <main class="app-main">
@@ -137,6 +145,8 @@ const pick = (d) => conn.setFreq("rx", d.freq);
 <style scoped>
 .app { display: flex; flex-direction: column; height: 100dvh; overflow: hidden;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+.account { display: flex; justify-content: flex-end; padding: 6px 12px; background: var(--rf-panel);
+  border-bottom: 1px solid var(--bs-border-color); }
 .app-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--rf-panel); }
 .app-head h1 { font-size: 15px; margin: 0; font-weight: 600; }
 .ident, .dial { background: none; border: 1px solid var(--bs-border-color); border-radius: 6px; padding: 1px 7px;

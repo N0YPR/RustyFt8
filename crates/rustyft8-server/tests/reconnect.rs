@@ -44,6 +44,9 @@ fn server(dir: &Dir, file: &Path, change: impl FnOnce(&mut Settings)) -> Server 
         s.radio.source = Source::File;
         s.radio.file = file.display().to_string();
         s.pskreporter.query = false;
+        // A password, so the websocket can be logged in to (see connect).
+        s.web.password = rustyft8_server::auth::hash_password("test password").unwrap();
+        s.web.session_secret = rustyft8_server::auth::new_secret();
         change(s);
     })
     .unwrap();
@@ -64,8 +67,14 @@ fn ok(p: &Part) -> bool {
 
 type Ws = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
 
+/// The websocket, with a session as a logged-in browser has.
 fn connect(s: &Server) -> Ws {
-    let (ws, _) = tungstenite::connect(format!("ws://{}/ws", s.web_addr())).unwrap();
+    use tungstenite::client::IntoClientRequest;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let token = rustyft8_server::auth::make_token(&s.settings().web.session_secret, now + 600);
+    let mut req = format!("ws://{}/ws", s.web_addr()).into_client_request().unwrap();
+    req.headers_mut().insert("Cookie", format!("rustyft8_session={token}").parse().unwrap());
+    let (ws, _) = tungstenite::connect(req).unwrap();
     if let tungstenite::stream::MaybeTlsStream::Plain(t) = ws.get_ref() {
         t.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
     }

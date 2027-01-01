@@ -233,6 +233,16 @@ enum Cmd {
         #[arg(long)]
         config: Option<String>,
     },
+    /// Set the password the web UI asks for.
+    ///
+    /// Asks for it twice, without showing it, and keeps its hash in the settings file. Every
+    /// browser logged in before has to log in again. Stop the server first: it keeps its own
+    /// copy of the settings. (A running server's password can be changed from the web UI.)
+    Password {
+        /// The settings file to use instead of ~/.rustyft8/server.toml
+        #[arg(long)]
+        config: Option<String>,
+    },
     /// Print the 79 channel tones of a message.
     Tones { message: String },
 }
@@ -470,6 +480,7 @@ fn main() {
         Cmd::UpdateCty => update_cty(),
         Cmd::Listen { rx } => listen(&rx),
         Cmd::Server { config } => server(config),
+        Cmd::Password { config } => password(config),
         Cmd::Tones { message } => {
             let mut ctx = Context::new();
             let p = pack77(&message.to_uppercase(), &mut ctx);
@@ -525,13 +536,8 @@ fn main() {
 fn server(config: Option<String>) {
     use rustyft8_server::run::{Options, Server};
     use rustyft8_server::settings::SettingsFile;
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let dir = home.as_ref().map(|h| h.join(".rustyft8"));
-    let Some(path) = config.map(std::path::PathBuf::from).or_else(|| dir.as_ref().map(|d| d.join("server.toml"))) else {
-        eprintln!("no home directory: give the settings file with --config");
-        std::process::exit(2);
-    };
-    let legacy = dir.as_ref().map(|d| d.join("station.json"));
+    let (path, legacy) = settings_path(config);
+    let dir = legacy.as_ref().and_then(|p| p.parent()).map(|d| d.to_path_buf());
     let (file, notes) = SettingsFile::open(&path, legacy.as_deref()).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
@@ -553,6 +559,58 @@ fn server(config: Option<String>) {
     }
     // Never leave the radio keyed on the way out.
     server.stop();
+}
+
+/// The settings file: `--config`, else ~/.rustyft8/server.toml; and `station.json`, which a
+/// callsign from before the settings file may be in.
+fn settings_path(config: Option<String>) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
+    let dir = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".rustyft8"));
+    let Some(path) = config.map(std::path::PathBuf::from).or_else(|| dir.as_ref().map(|d| d.join("server.toml"))) else {
+        eprintln!("no home directory: give the settings file with --config");
+        std::process::exit(2);
+    };
+    (path, dir.map(|d| d.join("station.json")))
+}
+
+/// `rustyft8 password`: set the web UI's password in the settings file.
+fn password(config: Option<String>) {
+    use rustyft8_server::{auth, settings::SettingsFile};
+    let (path, legacy) = settings_path(config);
+    let (mut file, notes) = SettingsFile::open(&path, legacy.as_deref()).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
+    for n in notes {
+        eprintln!("{n}");
+    }
+    let ask = |prompt: &str| {
+        rpassword::prompt_password(prompt).unwrap_or_else(|e| {
+            eprintln!("cannot read the password: {e}");
+            std::process::exit(1);
+        })
+    };
+    let pw = ask("New password for the web UI: ");
+    if let Err(e) = auth::check_new_password(&pw) {
+        eprintln!("{e}");
+        std::process::exit(2);
+    }
+    if ask("Again: ") != pw {
+        eprintln!("they differ; nothing changed");
+        std::process::exit(2);
+    }
+    let hash = auth::hash_password(&pw).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
+    file.update_with(|s| {
+        s.web.password = hash;
+        s.web.session_secret = auth::new_secret();
+    })
+    .unwrap_or_else(|e| {
+        eprintln!("{}", rustyft8_server::settings::describe(&e));
+        std::process::exit(1);
+    });
+    println!("Password set in {}. Browsers logged in before will be asked for it.", path.display());
 }
 
 /// Set by Ctrl-C. The first one stops `listen`/`server`/`send` cleanly - halting any transmission and

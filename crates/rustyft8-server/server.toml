@@ -52,3 +52,8 @@ send = false                  # also report the stations we decode (needs call, 
 
 [web]
 listen = "0.0.0.0:8080"       # where the web UI is served; 0.0.0.0 for every network interface
+# The web UI asks for a password. Until one is chosen, the first browser to open it chooses
+# it; or set it with `rustyft8 password` while the server is stopped. What is kept here is
+# its hash, never the password itself.
+password = ""
+session-secret = ""           # signs the browsers' sessions; a new one logs every browser out

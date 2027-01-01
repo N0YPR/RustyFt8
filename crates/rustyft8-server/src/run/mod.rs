@@ -163,6 +163,27 @@ impl Server {
         let s = file.settings().clone();
         let settings = Arc::new(Mutex::new(file));
         let web = WebServer::start(s.web.listen.as_str()).map_err(|e| format!("cannot serve the web UI on {}: {e}", s.web.listen))?;
+        // The web UI's password and sessions, kept in the settings file.
+        let mut secret = s.web.session_secret.clone();
+        if !s.web.password.is_empty() && secret.is_empty() {
+            secret = crate::auth::new_secret();
+            let _ = settings.lock().unwrap().update_with(|s| s.web.session_secret = secret.clone());
+        }
+        let file = settings.clone();
+        web.set_access(crate::web::Access {
+            hash: s.web.password.clone(),
+            secret,
+            keep: Box::new(move |hash, secret| {
+                file.lock().unwrap().update_with(|s| {
+                    s.web.password = hash.into();
+                    s.web.session_secret = secret.into();
+                })
+                .map_err(|e| describe(&e))
+            }),
+        });
+        if s.web.password.is_empty() {
+            eprintln!("web UI: no password yet: the first browser to open it chooses one (or stop the server and run `rustyft8 password`)");
+        }
 
         // Decoding keeps the clock correction, which the station and transmitter keep time by.
         let (mut decoding, utc) = Decoding::new(DecodeConfig::from_settings(&s), Some(web.clone()), opts.print_decodes);
@@ -278,7 +299,7 @@ impl Server {
         if stack_settings(&old) != stack_settings(&new) {
             let _ = self.supervisor.send(SupMsg::Build(Box::new(new.clone())));
         }
-        if old.web != new.web {
+        if old.web.listen != new.web.listen {
             notes.push("[web] listen takes effect when the server is restarted".into());
         }
         Ok(notes)

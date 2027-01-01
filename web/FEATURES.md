@@ -17,6 +17,23 @@ The server owns all state: the UI sends a command and shows what the next `state
 says. Most tests therefore check both halves: the command that went out, and the screen after
 the fake server answered.
 
+## Logging in
+
+The station asks for its password before showing anything: the server refuses the websocket
+without a session. On a new server the first browser to open the page chooses the password
+(twice, at least 8 characters); after that every browser logs in with it, and stays logged in
+for 30 days. Five wrong passwords from one address and it must wait half a minute. **Log out**
+is in the settings (⚙). If the session ends while the page is open (the password was changed
+from another browser), the page goes back to the password screen instead of retrying. A server
+without a login (older ones) opens straight away.
+
+- [asks the first browser to choose a password, twice, and then connects](tests/login.spec.js#L13)
+- [asks for it, says when it is wrong, and connects with the right one](tests/login.spec.js#L37)
+- [after too many wrong passwords it says to wait](tests/login.spec.js#L49)
+- [Log out, in the settings, goes back to the password screen](tests/login.spec.js#L62)
+- [when the session ends elsewhere, the page asks for the password again](tests/login.spec.js#L72)
+- [a server without a login opens straight away, with no Log out](tests/login.spec.js#L86)
+
 ## Connection
 
 The header's dot is green when connected and red when not. The status text next to it reads

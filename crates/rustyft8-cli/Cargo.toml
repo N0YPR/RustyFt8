@@ -13,6 +13,7 @@ name = "rustyft8"
 path = "src/main.rs"
 
 [dependencies]
+rpassword.workspace = true
 rustyft8.workspace = true
 rustyft8-server.workspace = true
 clap.workspace = true
